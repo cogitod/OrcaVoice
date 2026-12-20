@@ -11,7 +11,7 @@ final class Breathe {
     var stage = "listening"
   }
   let queue = DispatchQueue(label: "orca.voice.breathe", qos: .utility)
-  private let call: Call
+  let call: Call
   init(call: Call? = nil) { self.call = call ?? Transport().call }
 
   static func scope(_ mode: ConversationMode) -> String {
@@ -211,7 +211,7 @@ final class Breathe {
       } catch {
         sessionID = nil
         // A missing session was rejected before dispatch. Never replay an uncertain write.
-        let read = ["context_resume", "handoff_get", "work_search", "work_get", "system_health", "system_usage"].contains(name)
+        let read = ["context_resume", "handoff_get", "work_search", "work_get", "system_health", "system_usage", "scope_summary_read"].contains(name)
         guard error as? Failure == .expiredSession || (read && error as? Failure == .offline)
         else { throw error }
         do { return try send(name, args) } catch {
@@ -226,7 +226,7 @@ final class Breathe {
           "initialize",
           [
             "protocolVersion": "2025-06-18", "capabilities": Object(),
-            "clientInfo": ["name": "orca-voice", "version": "16"],
+            "clientInfo": ["name": "orca-voice", "version": "21"],
           ])
         _ = try post("notifications/initialized", [:])
       }

@@ -20,7 +20,7 @@ build=()
 if command -v one-build >/dev/null; then build=(one-build); fi
 ${build[@]+"${build[@]}"} ../../node_modules/.bin/esbuild speech-worker.mjs --bundle --platform=node --format=esm --outfile="$bundle/Contents/Resources/worker.mjs"
 node -p 'process.execPath' > "$bundle/Contents/Resources/node.path"
-${build[@]+"${build[@]}"} xcrun swiftc -target "$(uname -m)-apple-macosx$minimum" -swift-version 5 -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift Conversation.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
+${build[@]+"${build[@]}"} xcrun swiftc -target "$(uname -m)-apple-macosx$minimum" -swift-version 5 -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift LocalContext.swift VoiceRouting.swift Conversation.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
 codesign --sign - "$bundle"
 codesign --verify --strict "$bundle"
 mv "$bundle" "$target"

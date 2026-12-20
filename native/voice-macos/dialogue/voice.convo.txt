@@ -70,11 +70,31 @@ chat calls=2 draft=-
 #me
 Orca What is EtherCloud working on?
 #bot
-chat calls=2 draft=-
+chat calls=2 draft=- heard=AetherCloud is working. Checking dependencies.
 #me
 Orca, what's the latest from EtherCloud?
 #bot
-chat calls=2 draft=-
+chat calls=2 draft=- heard=AetherCloud is working. Checking dependencies.
+#me
+Hey Orca, what's happening right now?
+#bot
+chat calls=2 draft=- heard=1 session, 1 working, 0 need you.
+#me
+Orca what does that even mean?
+#bot
+chat calls=2 draft=- heard=No sessions are waiting or blocked. Working means an agent is still busy.
+#me
+Orca can you speak in English?
+#bot
+chat calls=2 draft=- heard=Yes, I’ll speak English.
+#me
+Orca Is either CloudBot working on the backlog properly, can we work on the backlog faster?
+#bot
+chat calls=2 draft=- heard=AetherCloud is working. Checking dependencies. I couldn't verify the backlog. I can't judge progress from chat activity alone.
+#me
+Orca is it still working?
+#bot
+chat calls=2 draft=- heard=AetherCloud is working. Checking dependencies.
 #me
 Orca How long should I plan for
 #bot

@@ -4,6 +4,39 @@ Tap **Talk to Orca** once. Speak naturally. Orca listens, answers aloud, and che
 
 ![Orca Voice at rest, listening and confirming a request](preview.png)
 
+## Activity in build 21
+
+The voice bar shows the current operation, project or bot and counts of working and waiting sessions. Click the activity row for bot homes, related and active sessions, current project work and recent BreatheMCP activity. Links mark names related to the project or recent turns. The refresh arrow reads both sources. Turn off **Show activity** in the context menu for the small waveform.
+
+The time beside each source is the age of the last successful read. The helper polls roughly every five seconds in conversation and every fifteen seconds at rest. A failed refresh or a read older than thirty seconds flags stale data. The BreatheMCP section shows up to ten recent tasks and thirty recently updated scopes. It reflects activity recorded by agents, hooks and MCP clients. It cannot see unreported changes. For a backlog question the helper can reuse a matching snapshot under three seconds old. It checks again before any action.
+
+Right-Option dictation runs separately through Hammerspoon. When installed, its helper's recent recording, transcription and error states appear in the bar. Dictation text is excluded from the activity model and from BreatheMCP. The activity reader uses its own connection and makes no language model calls.
+
+### Optional right-Option recovery
+
+The separate Hammerspoon helper in `hammerspoon/` expects the existing right-Option configuration and standalone Orca Voice in `~/Applications`. Quit Hammerspoon before running `bash hammerspoon/install.sh`. The installer preserves the prior helper and source in `~/.hammerspoon/backup-orcavoice21` and refuses to replace an existing backup. Relaunch Hammerspoon. If macOS asks for microphone access, allow it and hold right Option again.
+
+The helper uses authorized on-device Apple dictation when available. On release it keeps nonempty Apple text, including partial text. If there is no text it retries through the local Orca Voice worker using up to 90 seconds of in-memory audio. Empty buffers, silent input and unrecognized speech give different messages. The existing Hammerspoon shortcut still controls pasting and cancellation. To roll back, quit Hammerspoon, move the new helper and source aside and restore both original files from the backup.
+
+## Local conversation and control in build 20
+
+Use the **Orca** wake word before each turn if enabled. In **Just listen**, these phrases stay in your notes.
+
+| Say | Result |
+| --- | --- |
+| “What's happening right now?” then “What does that even mean?” | Short session counts, then an explanation from the same snapshot. “More details” reads names and states. |
+| “Is AetherCloud working on the backlog?” | Local bot activity plus up to ten recent Breathe work items when a matching project scope is known. Activity alone cannot prove progress. |
+| “Project tasks”, “Project decisions”, “Project evidence” | Read the selected folder's Breathe scope. “Read full reply” expands the list. |
+| “App status”, “List windows”, “Workspace status”, “Unread workspaces” | Read local runtime, window or workspace state. |
+| “Open workspace Checkout”, “Focus window main”, “Mark workspace Checkout in review” | Review one local target. Say **Confirm change** within 60 seconds. Other states include read, unread, to do, in progress and completed. Folder workspaces cannot be activated through the CLI. |
+| “Remember alias lanterns as Lantern”, “Forget alias lanterns” | Review a read-only pronunciation shortcut for the selected folder. Say **Confirm change** to save or remove it. |
+| “List Breathe agents” then “Message Breathe agent one saying Please check the backlog” | Select from up to five active claims in the current project. The spoken list expires after 90 seconds. |
+| “Message Orca bot Store saying Please check checkout” or “Message Orca chat Checkout saying How is it going?” | Review a literal message to a single available chat. |
+
+For either message transport, listen to the target and text, then say **Confirm message** within 60 seconds. A plain “yes” dismisses this kind of review. A change in the draft, project, claim or destination invalidates the request. An accepted receipt means the transport accepted the message. It does not prove that someone read it or completed work. Verify uncertain deliveries before repeating. Existing task delegation and group review remain separate.
+
+The helper refreshes names and terms with the local Orca directory. It reads the active profile's personal and repository dictionaries and local workspace metadata. Up to 64 hints go to speech engines that support them. Exact entity names take precedence over aliases. Only read-only questions use aliases. The dictionary stays on this Mac. With context sharing enabled, a related model follow-up can include aggregate session or task counts. Direct messages bypass model summarization and preserve your draft.
+
 ## Conversation in build 17
 
 With Require Orca on, start with “Orca” or “Hey Orca”. Say “Orca review” to review the current draft. “Orca no, don’t send it” keeps the draft and withdraws the proposal. “Orca new topic” clears the draft and exits listening-only mode. Read-only project updates accept “EtherCloud” for AetherCloud when no EtherCloud target exists. This pronunciation match never selects recipients.
@@ -114,7 +147,7 @@ All three returned eight parseable replies and retained Sunday and the peanut re
 
 ## Check
 
-Run `one-build xcrun swiftc -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift Conversation.swift Voice.swift Orb.swift Attention.swift check.swift -o "$TMPDIR/orca-voice-check"` and execute that binary. On machines without the shared build queue, omit `one-build`. It uses a disposable fixture without network requests. For live acceptance, check microphone denial and permission, pause and resume, hide and reopen, a read-only question and Stop, then a confirmed edit in a disposable checkout.
+Run `one-build xcrun swiftc -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift LocalContext.swift VoiceRouting.swift Conversation.swift Voice.swift Orb.swift Attention.swift check.swift -o "$TMPDIR/orca-voice-check"` and execute that binary. On machines without the shared build queue, omit `one-build`. It uses a disposable fixture without network requests. For live acceptance, check microphone denial and permission, pause and resume, hide and reopen, a read-only question and Stop, then a confirmed edit in a disposable checkout.
 
 The offline check covers 100 simulated turns, receipt validation, ambiguous and paused destinations, group membership changes and stale authorization. Add `--live` to inspect local Orca availability. Add `--local` to test Qwen or `--luna` for one hosted call on the synthetic two-project request. Run `bash speech-check.sh "$TMPDIR/orca-voice-check"` with ffmpeg installed for synthetic speech and a simulated desktop pipe. This bypasses the physical microphone and sends no bot messages. The optional `--routing` and `--hosted` checks each spend one ChatGPT call on synthetic input and send no bot messages.
 

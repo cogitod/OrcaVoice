@@ -309,6 +309,7 @@ import Foundation
     precondition(
       !request.accepted(Data(receipt.replacingOccurrences(of: session, with: "another").utf8)))
     print("PASS: exact chat, stale target and receipt validation")
+    try checkVoiceRouting(root)
     var prompts = [String]()
     var respond: ((String) -> Void)?
     let voice = Voice { line, reply in
@@ -758,6 +759,13 @@ import Foundation
     precondition(prompts.last?.contains("planned") == true && resumedVoice.reviewed == nil)
     respond?("yes")
     precondition(!attention.sending)
+    let beforeMessage = chatDesk.book.draft
+    respond?("Message Orca bot AetherCloud saying Check the backlog")
+    precondition(resumedVoice.reviewed == beforeMessage && prompts.last!.contains("confirm message"))
+    respond?("yes")
+    precondition(resumedVoice.reviewed == nil && !attention.sending)
+    respond?("confirm message")
+    precondition(resumedVoice.reviewed == nil && chatDesk.book.draft == beforeMessage)
     respond?("stop")
     print("PASS: resumed spoken recap and Breathe task list cannot restore an approval")
     precondition(Voice.stopCommand("Or can stop.") && !Voice.stopCommand("don't stop"))
@@ -953,6 +961,19 @@ import Foundation
         (try? local.tasks(scope)) != nil)
       guard let feed = AgentFeed.read() else { fatalError("Cannot read Orca") }
       let directory = Conductor.read(feed.result.agents)
+      let vocabulary = VoiceVocabulary.read(FileManager.default.currentDirectoryPath)
+      print("Local vocabulary:", vocabulary.repositories.count, "repositories,",
+        vocabulary.hints(directory).count, "speech hints")
+      print("Orca health:", OrcaControl.health())
+      let snapshot = try ActivitySnapshot.read("OrcaVoice", using: local)
+      print("Breathe activity:", snapshot.projects.count, "projects,", snapshot.tasks.count, "recent tasks")
+      let peers = try local.peers("OrcaVoice")
+      print("Breathe active claims:", peers.count)
+      let started = ProcessInfo.processInfo.systemUptime
+      let answer = directory.localAnswer("Is either CloudBot working on the backlog properly?",
+        vocabulary: vocabulary, previous: nil)
+      print("Local backlog resolution:", answer?.backlog == true,
+        Int((ProcessInfo.processInfo.systemUptime - started) * 1000), "ms")
       print("Directory:", directory.bots.count, "bots,", directory.groups.count, "groups")
       for bot in directory.bots where !bot.paused {
         print("Active home chat resolved:", (try? directory.resolve(["bot:" + bot.name])) != nil)
@@ -961,5 +982,90 @@ import Foundation
     }
     print(
       "PASS: buffer, reload, single dispatch, modes, queue, cancel, recovery and scoped history")
+  }
+}
+
+extension Check {
+  static func checkVoiceRouting(_ root: URL) throws {
+    let work = UUID().uuidString
+    let delivery = UUID()
+    let client = "codex:fixture"
+    var claim: Breathe.Object = ["active": true, "work_id": work, "repository_id": "Demo",
+      "client_instance_id": client, "generation": "first"]
+    var writes = 0
+    let service = Breathe { method, args in
+      let row: Breathe.Object = ["id": work, "scope": "Demo", "status": "active",
+        "claim": claim, "title": "Plan backlog"]
+      switch method {
+      case "context_resume":
+        return ["scope": args["scope"]!, "handoff": NSNull(), "open_work": []]
+      case "work_search": return ["work": args["scope"] as? String == "Demo" ? [row] : []]
+      case "work_get": return ["work": row]
+      case "mesh_sync":
+        return ["status": "joined", "repository_id": "Demo", "client_instance_id": args["client_instance_id"]!,
+          "lease_capability": "fixture"]
+      case "coordination_write":
+        writes += 1
+        let binding = args["binding"] as! Breathe.Object
+        return ["action": "send", "receipt": ["state": "committed", "idempotency_key": args["idempotency_key"]!],
+          "message": ["id": "one", "sender_client_instance_id": binding["client_instance_id"]!,
+            "repository_id": "Demo", "recipient_client_instance_id": args["recipient_client_instance_id"]!]]
+      default: throw Breathe.Failure.invalid
+      }
+    }
+    let peers = try service.peers("Demo")
+    precondition(peers.count == 1)
+    let peer = peers[0]
+    let accepted = service.send("Hello", to: peer, delivery: delivery) { true }
+    precondition(accepted.hasPrefix("Breathe accepted") && writes == 1)
+    claim["generation"] = "reassigned"
+    let refused = service.send("Hello", to: peer, delivery: UUID()) { true }
+    precondition(refused.contains("Nothing sent") && writes == 1)
+    let desk = Desk(file: root.appendingPathComponent("direct-routing"), binary: root.appendingPathComponent("missing"))
+    desk.book.folder = root.appendingPathComponent("Demo").path
+    var receive: ((String) -> Void)?
+    let voice = Voice(breathe: service) { _, reply in receive = reply }
+    voice.conducting = true
+    voice.mode = .hosted
+    voice.conversationEngine.handler = { _, _ in preconditionFailure("Local messages must not use the model") }
+    func say(_ words: String?) {
+      let respond = receive
+      receive = nil
+      if let words { respond?(words) } else { voice.startConversation(desk) }
+      let deadline = Date().addingTimeInterval(3)
+      while receive == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+      precondition(receive != nil)
+    }
+    say(nil)
+    say("List Breathe agents")
+    say("Message Breathe agent one saying Check the backlog")
+    precondition(voice.reviewed != nil && voice.cue.contains("Check the backlog"))
+    say("yes")
+    say("confirm message")
+    precondition(writes == 1 && voice.reviewed == nil)
+    say("Message Breathe agent one saying Check the backlog")
+    say("confirm message")
+    say("confirm message")
+    precondition(writes == 2 && voice.session.dispatches == 1 && desk.book.draft.isEmpty)
+    voice.stopConversation()
+    var identity = "wt2:local:first"
+    let call: OrcaControl.Call = { args in
+      precondition(args == ["worktree", "list"])
+      let row: Breathe.Object = ["displayName": "Sample", "hostId": "local",
+        "identity": ["key": identity], "isUnread": true]
+      return try? JSONSerialization.data(withJSONObject: ["ok": true, "result": ["worktrees": [row]]])
+    }
+    let control = OrcaControl.lookup(.read, "sample", call: call)!
+    identity = "wt2:local:second"
+    precondition(control.perform(authorized: { true }, call: call).contains("Nothing requested"))
+    let directory = Conductor(bots: [.init(id: "b", name: "Lantern", home: "home", paused: false)],
+      groups: [], sessions: [])
+    var vocab = VoiceVocabulary(folder: "/Demo")
+    vocab.aliases["lanterns"] = "Lantern"
+    precondition(vocab.hints(directory) == ["Lantern"])
+    precondition(directory.localAnswer("What are lanterns working on?", vocabulary: vocab, previous: nil)?.entity == "Lantern")
+    precondition((try? directory.resolve(["bot:lanterns"])) == nil)
+    precondition(OrcaControl.parse("mark workspace sample in review")?.0 == .review)
+    print("PASS: Breathe agent claim replacement and Orca workspace identity changes invalidate approval")
   }
 }

@@ -66,6 +66,15 @@ final class SpeechPipeline {
       }
     }
   }
+  func setVocabulary(_ terms: [String]) {
+    writer.async { [weak self] in
+      guard let self, var line = try? JSONSerialization.data(withJSONObject: ["terms": terms])
+      else { return }
+      line.append(10)
+      try? self.input.fileHandleForWriting.write(contentsOf: line)
+    }
+  }
+
   func push(_ buffer: AVAudioPCMBuffer, id: Int) {
     guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
     guard slots.wait(timeout: .now()) == .success else {

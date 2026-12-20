@@ -32,6 +32,9 @@ const vadModel = await lib.TranscribeModel.load(silero)
 const session = model.createSession({ nThreads: 4 })
 const vad = vadModel.createVadSession({ nThreads: 1 })
 const live = model.capabilities.supportsStreaming
+const language = model.capabilities.languages?.find((code) => code === 'en' || code.startsWith('en-'))
+const baseOptions = { timestamps: 'none', ...(language ? { language } : {}) }
+let options = baseOptions
 const frameMs = vadModel.vadInfo.frameSamples / 16
 const unfinished =
   /\b(and|but|or|because|actually|so|then|the|to|that['’]s|i['’]m|i want to|can you|if|with|uh|um)[.,…]?$/i
@@ -61,6 +64,13 @@ function reset() {
 emit('ready', file.split('/').at(-2) + (live ? ' · streaming' : ' · pause'))
 for await (const line of createInterface({ input: process.stdin })) {
   const input = JSON.parse(line)
+  if (Array.isArray(input.terms)) {
+    options = { ...baseOptions }
+    if (input.terms.length && model.supports?.('context_prompt')) {
+      options.prompt = input.terms.slice(0, 64).reverse().join(', ') + '.'
+    }
+    continue
+  }
   if (input.id !== id) {
     reset()
     await vad.streamReset()
@@ -103,7 +113,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     open = true
     emit('onset', '', { detection: Math.round(voiced * frameMs) })
     if (live) {
-      stream = await session.stream({ timestamps: 'none' })
+      stream = await session.stream(options)
     }
   }
   if (!confirmed && voiced >= (input.onset ?? 3) + 2) {
@@ -139,7 +149,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       audio.set(frame, offset)
       offset += frame.length
     }
-    const result = await session.run(audio, { timestamps: 'none' })
+    const result = await session.run(audio, options)
     text = result.text.trim()
     const scores = result.segments
       .map((s) => s.p)
@@ -168,7 +178,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     frames = []
     length = 0
     last = ''
-    stream = live ? await session.stream({ timestamps: 'none' }) : null
+    stream = live ? await session.stream(options) : null
     continue
   }
   text = (prefix + text).trim()

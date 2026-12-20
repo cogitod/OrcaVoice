@@ -35,17 +35,13 @@ struct Conductor {
 
   static func read(_ sessions: [AgentFeed.Agent]) -> Self {
     if DesktopRuntime.enabled { return DesktopRuntime.directory(sessions) }
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("Orca")
-    let profile =
-      (try? Data(contentsOf: base.appendingPathComponent("orca-profile-index.json")))
-      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["activeProfileId"]
-      as? String
-    guard let profile, !profile.isEmpty, !profile.contains("/"), !profile.contains("..") else {
+    guard let database = profileDatabase() else {
       return Self(bots: [], groups: [], sessions: sessions)
     }
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("Orca")
     let bots = rows(
-      base.appendingPathComponent("profiles/\(profile)/profile-state.db"),
+      database,
       """
       SELECT json_extract(j.value,'$.id'),json_extract(j.value,'$.name'),
         json_extract(j.value,'$.chatSessionId'),json_extract(j.value,'$.paused')
@@ -70,7 +66,19 @@ struct Conductor {
     return Self(bots: bots, groups: groups, sessions: sessions)
   }
 
-  private static func rows(_ file: URL, _ sql: String) -> [[String]] {
+  static func profileDatabase() -> URL? {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("Orca")
+    let profile =
+      (try? Data(contentsOf: base.appendingPathComponent("orca-profile-index.json")))
+      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["activeProfileId"]
+      as? String
+    guard let profile, !profile.isEmpty, !profile.contains("/"), !profile.contains("..")
+    else { return nil }
+    return base.appendingPathComponent("profiles/\(profile)/profile-state.db")
+  }
+
+  static func rows(_ file: URL, _ sql: String) -> [[String]] {
     if let rows = query(file.path, sql) { return rows }
     // A read-only WAL database without sidecars cannot create its shared memory file.
     func snapshot() -> [AnyHashable]? {
@@ -189,47 +197,24 @@ struct Conductor {
     return project
   }
 
-  private func botStatus(_ bot: Bot) -> String {
+  func botStatus(_ bot: Bot) -> String {
     let homes = sessions.filter { $0.orcaSessionId == bot.home }
     let home = homes.count == 1 ? homes[0] : nil
     let status = bot.paused ? "paused" : home?.canMessage == true ? "available" : "unavailable"
     return "\(bot.name) \(status), home \(home?.state ?? "unverified")"
   }
 
-  private func projectUpdate(_ project: String) -> String {
-    let key = Self.key(project)
-    let matches = bots.filter { Self.key($0.name) == key }
-    let chats = matches.isEmpty
-      ? sessions.filter { [Self.key($0.repo ?? ""), Self.key($0.workspace)].contains(key) }
-      : sessions.filter { $0.orcaSessionId == matches.first?.home }
-    guard matches.count <= 1, chats.count == 1, let chat = chats.first else {
-      return "I couldn't identify one \(project) chat. Ask for sessions."
-    }
-    return (matches.first.map(botStatus) ?? "\(project) \(chat.state)") + ". "
-      + VoiceBrief.compact(chat.lastAssistantMessage ?? "No recent message.", 350)
-  }
+  static let statusQueries: Set<String> = [
+    "status", "orcastatus", "whatsthestatusoforca", "whatisthestatusoforca", "whatsorcasstatus", "howisorcadoing", "whatsrunning", "whatisrunning", "howisorca", "whatsgoingon", "whatsorcadoing",
+      "whatshappening", "whatishappening", "whatshappeningrightnow", "whatishappeningrightnow"
+  ]
 
   func answer(_ topic: String) -> String? {
     let question = topic.replacingOccurrences(
       of: #"(?i)^\s*(?:hey\s+)?orca\b[\s,.:!?-]*"#, with: "", options: .regularExpression)
     let intent = Self.key(question)
-    for project in ["AetherCloud", "PartWise", "EtherCloud"] {
-      let key = Self.key(project)
-      if ["\(key)update", "\(key)updates", "\(key)status", "updateon\(key)",
-        "anyupdateson\(key)", "latestfrom\(key)", "whatsnewwith\(key)", "howis\(key)doing",
-        "whats\(key)workingon", "whatis\(key)workingon", "whatsthelatestfrom\(key)",
-        "whatisthelatestfrom\(key)", "whatsthestatusof\(key)", "whatisthestatusof\(key)",
-        "givemeanupdateon\(key)", "whatsgoingonwith\(key)"].contains(intent) {
-        guard project == "EtherCloud" else { return projectUpdate(project) }
-        let exact = bots.contains { Self.key($0.name) == "ethercloud" }
-          || groups.contains { Self.key($0.name) == "ethercloud" }
-          || sessions.contains { chat in
-            [chat.title ?? "", chat.name, chat.workspace, chat.repo ?? ""].contains {
-              Self.key($0) == "ethercloud"
-            }
-          }
-        return projectUpdate(exact ? project : "AetherCloud")
-      }
+    if let answer = localAnswer(topic, vocabulary: VoiceVocabulary(folder: ""), previous: nil) {
+      return answer.detail
     }
     for bot in bots {
       let key = Self.key(bot.name)
@@ -239,12 +224,6 @@ struct Conductor {
       }
     }
     switch intent {
-    case "status", "orcastatus", "whatsthestatusoforca", "whatisthestatusoforca", "whatsorcasstatus", "howisorcadoing", "whatsrunning", "whatisrunning", "howisorca", "whatsgoingon", "whatsorcadoing",
-      "whatshappening", "whatishappening", "whatshappeningrightnow", "whatishappeningrightnow":
-      let working = sessions.filter { $0.state == "working" }
-      let blocked = sessions.filter { ["waiting", "blocked"].contains($0.state) }
-      return "\(sessions.count) sessions, \(working.count) working, \(blocked.count) need you. "
-        + (blocked + working).prefix(4).map(\.label).joined(separator: ". ")
     case "attention", "whatneedsme", "whatneedsmyattention", "whatsblocked":
       let waiting = sessions.filter { ["waiting", "blocked"].contains($0.state) }
       return waiting.isEmpty

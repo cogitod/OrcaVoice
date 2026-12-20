@@ -84,6 +84,10 @@ final class Voice: NSObject, ObservableObject {
       }
     }
   }
+  private var pendingAction: VoiceAction?
+  private var peers = [Breathe.Peer]()
+  private var peersUntil = 0.0
+  private var localAnswer: LocalAnswer?
   private var workspaceRequest: WorkspaceRequest?
   private var pendingBrief = ""
   private var priorDraft = ""
@@ -133,6 +137,37 @@ final class Voice: NSObject, ObservableObject {
   @Published private(set) var target: AgentFeed.Agent?
   @Published private(set) var reviewed: String?
   @Published private(set) var cue = ""
+  @Published private(set) var operation: String?
+  @Published private(set) var subject: String?
+  @Published private(set) var activityScope: String?
+
+  private var mentions: [(key: String, at: Date)] = []
+  var recentNames: Set<String> {
+    Set(mentions.filter { Date().timeIntervalSince($0.at) < 120 }.map(\.key))
+  }
+  private func noteMentions(_ words: String) {
+    guard let attention else { return }
+    let words = words.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    let names = attention.directory.bots.map(\.name)
+      + attention.directory.sessions.flatMap { [$0.workspace, $0.repo, $0.title].compactMap { $0 } }
+    let known = Set(names.map(Conductor.key))
+    let now = Date()
+    for i in words.indices {
+      var part = ""
+      for word in words[i...].prefix(6) {
+        part += word
+        guard part.count >= 3, known.contains(part) else { continue }
+        mentions.removeAll { $0.key == part }
+        mentions.append((part, now))
+      }
+    }
+    mentions = Array(mentions.suffix(8))
+  }
+
+  private func showOperation(_ label: String) {
+    operation = label
+    cue = label + "…"
+  }
   private var choices: [AgentFeed.Agent] = []
   private var inventoryPages = ArraySlice<String>()
   private var page = 0
@@ -188,11 +223,13 @@ final class Voice: NSObject, ObservableObject {
     end()
   }
   private func stillAuthorized(_ ticket: UUID, _ raw: String) -> () -> Bool {
-    { [weak self] in
+    let folder = activeDesk?.book.folder
+    return { [weak self] in
       DispatchQueue.main.sync {
         guard let self else { return false }
         return self.conversation && self.turn == ticket && self.connected
-          && self.activeDesk?.book.draft == raw && self.activeDesk?.book.buffer == self.project
+          && self.activeDesk?.book.folder == folder && self.activeDesk?.book.draft == raw
+          && self.activeDesk?.book.buffer == self.project
       }
     }
   }
@@ -247,7 +284,7 @@ final class Voice: NSObject, ObservableObject {
     let scope = conversationScope
     let ticket = turn
     let session = state.session
-    if spoken { cue = "Checking Breathe…" }
+    if spoken { showOperation("Searching BreatheMCP") }
     breathe.queue.async {
       let rows = try? breathe.tasks(scope)
       DispatchQueue.main.async {
@@ -272,7 +309,7 @@ final class Voice: NSObject, ObservableObject {
           lines.append(line)
         }
         if spoken && self.turn == ticket {
-          self.nextTurn(
+          self.report(
             lines.isEmpty ? "No voice tasks." : lines.prefix(5).joined(separator: ". "), desk)
         }
       }
@@ -284,7 +321,9 @@ final class Voice: NSObject, ObservableObject {
     paused = false
     speechTurn = SpeechTurn()
     retriedCapture = false
+    localAnswer = nil
     session.begin()
+    mentions = []
     let sessionID = session.session
     conversationEngine.usage = { [weak self] usage in
       guard let session = self?.session, session.session == sessionID else { return }
@@ -313,6 +352,7 @@ final class Voice: NSObject, ObservableObject {
       collecting = true
     }
     conversation = true
+    if dialogue == nil { attention?.refreshActivity(force: true) }
     if conducting {
       guard let breathe else {
         nextTurn("I'm listening.", desk)
@@ -323,7 +363,7 @@ final class Voice: NSObject, ObservableObject {
       state = Breathe.State()
       statuses = [:]
       connected = false
-      cue = "Resuming with Breathe…"
+      showOperation("Loading BreatheMCP context")
       breathe.queue.async {
         let restored = try? breathe.resume(scope)
         DispatchQueue.main.async {
@@ -384,6 +424,9 @@ final class Voice: NSObject, ObservableObject {
     reviewed = nil
     choices = []
     workspaceRequest = nil
+    pendingAction = nil
+    peers = []
+    localAnswer = nil
     route = nil
     pendingBrief = ""
     ownerAction = nil
@@ -392,6 +435,10 @@ final class Voice: NSObject, ObservableObject {
     stopping = nil
     updates = []
     cue = ""
+    operation = nil
+    subject = nil
+    mentions = []
+    activityScope = nil
     turn = UUID()
     hush()
     if listening { end() }
@@ -499,6 +546,7 @@ final class Voice: NSObject, ObservableObject {
   private func listen(_ spoken: String, _ desk: Desk, receive: @escaping (String, String) -> Void) {
     let token = UUID()
     turn = token
+    operation = nil
     cue = spoken
     capturing = reviewed == nil && pending == nil
     let ask: Dialogue = dialogue ?? self.prompt
@@ -526,6 +574,7 @@ final class Voice: NSObject, ObservableObject {
         self.stopConversation()
         return
       }
+      self.noteMentions(words)
       self.session.route(nil, "Local input handling")
       receive(words, command)
     }
@@ -591,6 +640,8 @@ final class Voice: NSObject, ObservableObject {
     stopping = nil
     let owner = ownerAction
     ownerAction = nil
+    let action = pendingAction
+    pendingAction = nil
     let workspace = workspaceRequest
     workspaceRequest = nil
     reviewed = nil
@@ -613,6 +664,10 @@ final class Voice: NSObject, ObservableObject {
       return
     }
     if conducting {
+      if let action {
+        performAction(action, command, snapshot, desk)
+        return
+      }
       if !collecting, let replay = ReplayRequest(command) {
         compiled = ""
         if snapshot != nil || !pendingBrief.isEmpty {
@@ -674,6 +729,7 @@ final class Voice: NSObject, ObservableObject {
         startConversation(desk)
         return
       }
+      if directRequest(words, command, desk) { return }
       if let worker, command == "confirm stop worker" {
         guard snapshot == raw, connected, let breathe,
           desk.record("authorized", "stop worker", target: worker.dispatchId)
@@ -774,7 +830,7 @@ final class Voice: NSObject, ObservableObject {
         }
         let ticket = turn
         let folder = project
-        cue = "Contacting Orca…"
+        showOperation("Contacting Orca")
         guard let breathe else {
           nextTurn("Breathe unavailable.", desk)
           return
@@ -819,7 +875,7 @@ final class Voice: NSObject, ObservableObject {
           stopConversation()
           return
         }
-        cue = "Sending to " + approvedRoute.label
+        showOperation("Sending via Orca")
         guard let breathe else {
           nextTurn("Breathe unavailable.", desk)
           return
@@ -916,6 +972,11 @@ final class Voice: NSObject, ObservableObject {
         pendingBrief = ""
         previousRecipients = []
         session.lastReply = ""
+        localAnswer = nil
+        subject = nil
+        mentions = []
+        activityScope = nil
+        peers = []
         state = Breathe.State()
         checkpoint("listening")
         nextTurn("Ready.", desk)
@@ -1102,7 +1163,7 @@ final class Voice: NSObject, ObservableObject {
       nextTurn("No more entries. Ask for a fresh list.", desk)
       return
     }
-    nextTurn(line + (inventoryPages.isEmpty ? "" : ". Say next page for more."), desk)
+    report(line + (inventoryPages.isEmpty ? "" : ". Say next page for more."), desk)
   }
 
   private func answer(_ topic: String, _ desk: Desk) -> Bool {
@@ -1113,7 +1174,7 @@ final class Voice: NSObject, ObservableObject {
       "howmanylunatokenshaveweused", "howmanytokenshaveiused", "lunatokens",
       "whatsthestatusoforcavoice", "whatisthestatusoforcavoice"].contains(intent) {
       session.route(nil, "voice usage")
-      nextTurn("This session, \(session.turns) turns, \(session.dispatches) dispatches. "
+      report("This session, \(session.turns) turns, \(session.dispatches) dispatches. "
         + session.usageReport, desk)
       return true
     }
@@ -1124,6 +1185,7 @@ final class Voice: NSObject, ObservableObject {
       "whatsthestatusofbreathemcp", "whatisthestatusofbreathemcp", "whatsbreathemcpsstatus",
       "isbreathemcprunning", "checkbreathemcphealth"].contains(intent) {
       session.route(nil, "BreatheMCP report")
+      showOperation("Checking BreatheMCP")
       guard let breathe else {
         nextTurn("BreatheMCP is unavailable.", desk)
         return true
@@ -1133,7 +1195,7 @@ final class Voice: NSObject, ObservableObject {
         let result = try? breathe.report(usage: usage)
         DispatchQueue.main.async {
           guard self.conversation, self.turn == ticket else { return }
-          self.nextTurn(result ?? "BreatheMCP report unavailable.", desk)
+          self.report(result ?? "BreatheMCP report unavailable.", desk)
         }
       }
       return true
@@ -1145,6 +1207,7 @@ final class Voice: NSObject, ObservableObject {
     inventoryPages = []
     if ["workers", "listworkers", "activeworkers"].contains(Conductor.key(topic)) {
       let ticket = turn
+      showOperation("Checking workers")
       DispatchQueue.global(qos: .userInitiated).async {
         let active = SupervisedWorker.active()
         DispatchQueue.main.async {
@@ -1154,7 +1217,7 @@ final class Voice: NSObject, ObservableObject {
           let lines = self.workers.prefix(5).enumerated().map {
             "Worker " + String($0.offset + 1) + ". " + $0.element.label
           }
-          self.nextTurn(
+          self.report(
             active == nil
               ? "Worker list unavailable."
               : lines.isEmpty
@@ -1169,12 +1232,12 @@ final class Voice: NSObject, ObservableObject {
     {
       let ticket = turn
       let scope = conversationScope
-      cue = "Checking task evidence…"
+      showOperation("Checking BreatheMCP evidence")
       breathe.queue.async {
         let report = try? breathe.evidence(scope)
         DispatchQueue.main.async {
           guard self.conversation, self.turn == ticket else { return }
-          self.nextTurn(report ?? "I couldn't verify task evidence with Breathe.", desk)
+          self.report(report ?? "I couldn't verify task evidence with Breathe.", desk)
         }
       }
       return true
@@ -1190,12 +1253,14 @@ final class Voice: NSObject, ObservableObject {
       ["inbox", "whatneedsme", "whatneedsmyattention", "attention"].contains(Conductor.key(topic)),
       !inbox.isEmpty
     {
-      nextTurn(inbox.prefix(4).map(\.spoken).joined(separator: ". "), desk)
+      report(inbox.prefix(4).map(\.spoken).joined(separator: ". "), desk)
       return true
     }
+    if explain(topic, desk) { return true }
     if let result = (attention?.directory ?? Conductor(bots: [], groups: [], sessions: [])).answer(topic) {
       session.route(nil, "Orca status")
-      nextTurn(attention?.unavailable != false ? "Orca's session list is incomplete." : result, desk)
+      let text = attention?.unavailable != false ? "Orca's session list is incomplete." : result
+      report(text, desk)
       return true
     }
     guard
@@ -1205,7 +1270,7 @@ final class Voice: NSObject, ObservableObject {
       ].contains(Conductor.key(topic))
     else { return false }
     let ticket = turn
-    cue = "Checking Orca…"
+    showOperation("Checking Orca")
     DispatchQueue.global(qos: .userInitiated).async {
       let result = Conductor.inventory(topic)
       DispatchQueue.main.async {
@@ -1223,6 +1288,7 @@ final class Voice: NSObject, ObservableObject {
 
   private func propose(_ destination: Conductor.Route, _ brief: String, _ desk: Desk, explanation: String = "") {
     pendingBrief = ""
+    subject = destination.label
     route = destination
     compiled = brief
     reviewed = desk.book.draft
@@ -1276,7 +1342,7 @@ final class Voice: NSObject, ObservableObject {
         return true
       }
       let ticket = turn
-      cue = "Finding the workspace…"
+      showOperation("Finding workspace")
       DispatchQueue.global(qos: .userInitiated).async {
         let found = WorkspaceRequest.lookup(
           name, launch: action == "launch", task: action == "launch" ? result.intent : "")
@@ -1300,7 +1366,7 @@ final class Voice: NSObject, ObservableObject {
         let lines = found.chats.map {
           $0.label + ". " + VoiceBrief.compact($0.lastAssistantMessage ?? $0.state, 450)
         }
-        nextTurn(lines.joined(separator: ". "), desk)
+        self.report(lines.joined(separator: ". "), desk)
       } catch { nextTurn(error.localizedDescription, desk) }
       return true
     }
@@ -1425,9 +1491,14 @@ final class Voice: NSObject, ObservableObject {
       (conducting || entry.mode == mode)
         && (raw == entry.source || raw.hasPrefix(entry.source + "\n")) ? entry : nil
     }
-    let prior =
+    var prior =
       valid.map { $0.summary + "\nAssistant: " + $0.reply }
       ?? (conducting && connected ? state.summary : "")
+    if purpose == .brainstorm, let fact = localAnswer?.context, allowFinalReview(),
+      let latest = VoiceBrief.lines(raw).last?.lowercased(),
+      latest.range(of: #"\b(that|those|this|them|it|faster|backlog)\b"#, options: .regularExpression) != nil {
+      prior = "Most recent local report, for explanation only: " + fact
+    }
     let offset = finalReview ? 0 : valid?.source.count ?? 0
     let remaining = raw.dropFirst(offset)
     let chunk =
@@ -1543,6 +1614,7 @@ final class Voice: NSObject, ObservableObject {
           self.review(intent, desk)
         }
       } else {
+        self.localAnswer = nil
         self.session.lastReply = result.reply
         self.nextTurn(Self.spokenReply(result.reply), desk)
       }
@@ -1776,6 +1848,7 @@ final class Voice: NSObject, ObservableObject {
   }
   private func beginLocalSpeech() {
     if pipeline == nil { pipeline = SpeechPipeline() }
+    pipeline?.setVocabulary(speechHints)
     guard let pipeline else {
       fail("Local speech engine unavailable. Check the Orca Voice install.")
       return
@@ -1895,6 +1968,7 @@ final class Voice: NSObject, ObservableObject {
         return
       }
       session.onset(event.detection)
+      if dialogue == nil { attention?.refreshActivity() }
       session.trace("onset", "segment=\(event.segment) detection_ms=\(event.detection ?? 0)")
       speechStarted = true
       if !interruptOnly { resetTimeout() }
@@ -2002,6 +2076,7 @@ final class Voice: NSObject, ObservableObject {
       reviewed = nil
       route = nil
       workspaceRequest = nil
+      pendingAction = nil
       compiled = ""
       if let desk = activeDesk,
         Self.executionCommands.contains(
@@ -2024,6 +2099,7 @@ final class Voice: NSObject, ObservableObject {
       return
     }
     let request = SFSpeechAudioBufferRecognitionRequest()
+    request.contextualStrings = speechHints
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
     let node = engine.inputNode
@@ -2134,3 +2210,292 @@ extension Voice {
   }
 }
 #endif
+
+extension Voice {
+  private func vocabulary(_ desk: Desk) -> VoiceVocabulary {
+    if let vocabulary = attention?.vocabulary, vocabulary.folder == desk.book.folder {
+      return vocabulary
+    }
+    return VoiceVocabulary(folder: desk.book.folder)
+  }
+
+  private var speechHints: [String] {
+    guard let desk = activeDesk, let attention else { return [] }
+    return vocabulary(desk).hints(attention.directory, recent: recentNames)
+  }
+
+  private func report(_ text: String, _ desk: Desk) {
+    sayLocal(LocalAnswer(brief: text, detail: text, explanation: text), desk)
+  }
+
+  private func sayLocal(_ result: LocalAnswer, _ desk: Desk) {
+    localAnswer = result
+    subject = result.entity
+    activityScope = result.scope
+    if dialogue == nil { attention?.refreshActivity() }
+    session.lastReply = result.detail.isEmpty ? result.brief : result.detail
+    nextTurn(result.brief, desk)
+  }
+
+  private func fresh(_ ticket: UUID, _ desk: Desk, _ folder: String) -> Bool {
+    conversation && turn == ticket && desk.book.folder == folder && desk.book.buffer == project
+  }
+
+  private func explain(_ topic: String, _ desk: Desk) -> Bool {
+    let intent = Conductor.key(topic)
+    if ["canyouspeakinenglish","englishplease","speakinenglish","speakenglish"].contains(intent) {
+      nextTurn("Yes, I’ll speak English.", desk)
+      return true
+    }
+    if let localAnswer {
+      if ["whatdoesthatevenmean","whatdoesthatmean","whatdoyoumean","explainthat","why",
+          "tellmemore","moredetails","details"].contains(intent) {
+        let details = ["tellmemore","moredetails","details"].contains(intent)
+        nextTurn(details ? localAnswer.detail : localAnswer.explanation, desk)
+        return true
+      }
+    }
+    let directory = attention?.directory ?? Conductor(bots: [], groups: [], sessions: [])
+    guard let answer = directory.localAnswer(topic, vocabulary: vocabulary(desk),
+      previous: localAnswer?.entity) else { return false }
+    session.route(nil, "Local Orca context")
+    subject = answer.entity
+    activityScope = answer.scope
+    if dialogue == nil { attention?.refreshActivity() }
+    guard attention?.unavailable == false else {
+      sayLocal(LocalAnswer(brief: "Orca’s session list is incomplete.",
+        detail: "I couldn't verify current Orca activity.",
+        explanation: "The session list is unavailable or truncated."), desk)
+      return true
+    }
+    guard answer.backlog else { sayLocal(answer, desk); return true }
+    guard let scope = answer.scope, let breathe else {
+      sayLocal(answer.withTasks(nil), desk)
+      return true
+    }
+    if let activity = attention?.activity, !activity.failed, let snapshot = activity.snapshot,
+      snapshot.scope == scope, Date().timeIntervalSince(snapshot.fetched) < 3 {
+      sayLocal(answer.withTasks(snapshot.tasks.map { ["title": $0.title, "status": $0.state] }), desk)
+      return true
+    }
+    let ticket = turn
+    let folder = desk.book.folder
+    showOperation("Searching BreatheMCP backlog")
+    breathe.queue.async {
+      let tasks = try? breathe.tasks(scope)
+      DispatchQueue.main.async {
+        guard self.fresh(ticket, desk, folder) else { return }
+        self.sayLocal(answer.withTasks(tasks), desk)
+      }
+    }
+    return true
+  }
+
+  private func proposeAction(_ target: VoiceAction.Target, _ desk: Desk) {
+    guard connected, breathe != nil else {
+      nextTurn("Reconnect to Breathe before reviewing this request.", desk)
+      return
+    }
+    switch target {
+    case .chat(let route, _): subject = route.label
+    case .peer(let peer, _): subject = peer.scope
+    case .control(let request): subject = request.name
+    case .alias(_, let term): subject = term
+    }
+    let action = VoiceAction(target: target, folder: desk.book.folder)
+    pendingAction = action
+    reviewed = desk.book.draft
+    nextTurn(action.description + ". Say " + action.confirmation + " or no.", desk)
+  }
+
+  private func performAction(_ action: VoiceAction, _ command: String, _ snapshot: String?, _ desk: Desk) {
+    let raw = desk.book.draft
+    guard command == action.confirmation, action.valid, snapshot == raw, connected,
+      let breathe, desk.book.folder == action.folder, project == desk.book.buffer,
+      desk.record("authorized", action.description, target: action.delivery.uuidString)
+    else {
+      nextTurn("Review dismissed. Nothing requested.", desk)
+      return
+    }
+    let ticket = turn
+    let authorized = stillAuthorized(ticket, raw)
+    switch action.target {
+    case .peer: showOperation("Sending via BreatheMCP")
+    case .chat: showOperation("Sending via Orca")
+    case .control: showOperation("Updating Orca")
+    case .alias: showOperation("Updating vocabulary")
+    }
+    monitorDispatch()
+    breathe.queue.async {
+      let response = action.perform(breathe, authorized: authorized)
+      DispatchQueue.main.async {
+        guard self.conversation, self.turn == ticket else { return }
+        self.endMonitor()
+        if self.dialogue == nil { self.attention?.update(force: true) }
+        if response.contains("accepted the message") { self.session.dispatches += 1 }
+        self.nextTurn(response, desk)
+      }
+    }
+  }
+
+  private func directRequest(_ words: String, _ command: String, _ desk: Desk) -> Bool {
+    let folder = desk.book.folder
+    let ticket = turn
+    let scope = folder.isEmpty ? "" : URL(fileURLWithPath: folder).lastPathComponent
+    let clean = command.replacingOccurrences(of: #"^(?:hey )?orca[ ,]+"#, with: "", options: .regularExpression)
+    if clean.hasPrefix("remember alias ") || clean.hasPrefix("forget alias ") {
+      let remove = clean.hasPrefix("forget alias ")
+      let text = String(clean.dropFirst((remove ? "forget alias " : "remember alias ").count))
+      let parts = text.components(separatedBy: " as ")
+      guard !folder.isEmpty, parts.count == (remove ? 1 : 2),
+        parts.allSatisfy({ !$0.isEmpty && $0.count <= 60 && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == " " } })
+      else { nextTurn("Select a project and say remember alias, the phrase, then as and the name.", desk); return true }
+      if remove {
+        proposeAction(.alias(parts[0], nil), desk)
+      } else {
+        let directory = attention?.directory ?? Conductor(bots: [], groups: [], sessions: [])
+        let names = directory.bots.map(\.name) + vocabulary(desk).repositories + vocabulary(desk).workspaces
+          + directory.sessions.filter { $0.hostId == "local" }.map(\.workspace)
+        let matches = Set(names.filter { Conductor.key($0) == Conductor.key(parts[1]) })
+        guard matches.count == 1, let match = matches.first else {
+          nextTurn("Name one known local bot, repository or workspace.", desk)
+          return true
+        }
+        proposeAction(.alias(parts[0], match), desk)
+      }
+      return true
+    }
+    if ["project decisions","recent decisions","what did we decide","project tasks","project evidence"].contains(clean) {
+      guard let breathe, !scope.isEmpty else {
+        nextTurn("Select a project and connect Breathe first.", desk)
+        return true
+      }
+      showOperation("Loading BreatheMCP context")
+      breathe.queue.async {
+        let lines = try? breathe.projectReport(scope, query: clean)
+        DispatchQueue.main.async {
+          guard self.fresh(ticket, desk, folder) else { return }
+          guard let lines else { self.nextTurn("Project context unavailable.", desk); return }
+          let detail = lines.joined(separator: ". ")
+          self.sayLocal(LocalAnswer(brief: VoiceBrief.compact(lines.first ?? "No entries for this project.", 280),
+            detail: detail, explanation: detail), desk)
+        }
+      }
+      return true
+    }
+    if ["list breathe agents","breathe agents","list breathe peers","list breath agents","breath agents"].contains(clean) {
+      peers = []
+      guard let breathe, !scope.isEmpty else {
+        nextTurn("Select a project and connect Breathe first.", desk)
+        return true
+      }
+      showOperation("Finding BreatheMCP agents")
+      breathe.queue.async {
+        let peers = try? breathe.peers(scope)
+        DispatchQueue.main.async {
+          guard self.fresh(ticket, desk, folder) else { return }
+          self.peers = peers ?? []
+          self.peersUntil = ProcessInfo.processInfo.systemUptime + 90
+          let labels = self.peers.enumerated().map { "Agent \($0.offset + 1). " + $0.element.label }
+          self.report(peers == nil ? "Breathe agents unavailable." :
+            labels.isEmpty ? "No active claims found for \(scope)." : labels.joined(separator: ". "), desk)
+        }
+      }
+      return true
+    }
+    if clean.hasPrefix("message breathe ") || clean.hasPrefix("message breath ") || clean.hasPrefix("message orca ") {
+      let original = words.replacingOccurrences(of: #"(?i)^(?:hey )?orca[ ,]+"#, with: "", options: .regularExpression)
+      guard let split = original.range(of: #"[ ,]+saying[ ,]+"#, options: [.regularExpression,.caseInsensitive])
+      else {
+        nextTurn("Name a Breathe agent number or an Orca bot or chat, then say saying and the message.", desk)
+        return true
+      }
+      let target = original[..<split.lowerBound].lowercased()
+        .replacingOccurrences(of: "message breath ", with: "message breathe ", options: .anchored)
+      let body = String(original[split.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !body.isEmpty, body.count <= 400, !body.hasPrefix("-"),
+        !Self.productionAction(body), !OwnerAction.protected(body)
+      else { nextTurn("Use a short message. Review sensitive actions in Orca.", desk); return true }
+      if target.hasPrefix("message breathe ") {
+        let number = target.replacingOccurrences(of: "message breathe agent ", with: "", options: .anchored)
+          .trimmingCharacters(in: .punctuationCharacters)
+        let index = ["one","two","three","four","five"].firstIndex(of: number)
+          ?? ["1","2","3","4","5"].firstIndex(of: number) ?? -1
+        guard peers.indices.contains(index), peers[index].scope == scope,
+          ProcessInfo.processInfo.systemUptime < peersUntil else {
+          nextTurn("Say list Breathe agents first, then message Breathe agent one saying your message.", desk)
+          return true
+        }
+        proposeAction(.peer(peers[index], body), desk)
+      } else {
+        let bot = target.hasPrefix("message orca bot ")
+        let prefix = bot ? "message orca bot " : "message orca chat "
+        guard target.hasPrefix(prefix), let attention, !attention.unavailable,
+          let route = try? attention.directory.resolve([(bot ? "bot:" : "session:") + target.dropFirst(prefix.count)])
+        else { nextTurn("Name one available Orca bot or chat. Nothing sent.", desk); return true }
+        proposeAction(.chat(route, body), desk)
+      }
+      return true
+    }
+    if clean.hasPrefix("message breathe") || clean.hasPrefix("message orca") {
+      nextTurn("Name one Breathe agent number or Orca bot or chat, then say saying and the message.", desk)
+      return true
+    }
+    if ["confirm change","confirm message"].contains(clean) {
+      nextTurn("There's no current request.", desk)
+      return true
+    }
+    if ["app status","orca app status","runtime status","is orca running"].contains(clean) {
+      showOperation("Checking Orca")
+      DispatchQueue.global(qos: .userInitiated).async {
+        let text = OrcaControl.health()
+        DispatchQueue.main.async {
+          guard self.fresh(ticket, desk, folder) else { return }
+          self.report(text, desk)
+        }
+      }
+      return true
+    }
+    if ["windows", "list windows", "which window is active", "unread workspaces",
+        "list unread workspaces", "workspace status"].contains(clean) {
+      let windows = clean.contains("window")
+      showOperation("Reading Orca state")
+      DispatchQueue.global(qos: .userInitiated).async {
+        let rows = OrcaControl.list(windows, call: AgentFeed.call)
+        DispatchQueue.main.async {
+          guard self.fresh(ticket, desk, folder) else { return }
+          guard let rows else { self.nextTurn("Orca state unavailable.", desk); return }
+          let labels = rows.compactMap { row -> String? in
+            if windows {
+              guard let title = row["title"] as? String else { return nil }
+              return (row["focused"] as? Bool == true ? "Active, " : "") + VoiceBrief.compact(title, 70)
+            }
+            guard row["hostId"] as? String == "local", let name = row["displayName"] as? String,
+              !clean.contains("unread") || row["isUnread"] as? Bool == true else { return nil }
+            return name + ", " + (row["workspaceStatus"] as? String ?? "no status")
+          }
+          let text = labels.isEmpty ? "No matches." : labels.prefix(4).joined(separator: ". ")
+          let detail = labels.isEmpty ? text : labels.prefix(12).joined(separator: ". ")
+          self.sayLocal(LocalAnswer(brief: text, detail: detail, explanation: detail), desk)
+        }
+      }
+      return true
+    }
+    if let (operation, name) = OrcaControl.parse(clean) {
+      showOperation("Checking Orca")
+      DispatchQueue.global(qos: .userInitiated).async {
+        let control = OrcaControl.lookup(operation, name)
+        DispatchQueue.main.async {
+          guard self.fresh(ticket, desk, folder) else { return }
+          guard let control else {
+            self.nextTurn("I couldn't verify one matching local target. Nothing changed.", desk)
+            return
+          }
+          self.proposeAction(.control(control), desk)
+        }
+      }
+      return true
+    }
+    return false
+  }
+}

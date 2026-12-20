@@ -4,6 +4,8 @@ import SwiftUI
 @main struct Preview {
   @MainActor static func main() throws {
     let _ = NSApplication.shared
+    let output = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? ".")
+    UserDefaults.standard.register(defaults: ["voiceShowActivity": true])
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let desk = Desk(
@@ -40,13 +42,28 @@ import SwiftUI
             "Fix mobile checkout\n\n• Preserve guest access.\n• Verify that a guest can place an order on mobile.",
           clarification: "", action: "propose", recipients: ["bot:Store"]))
     }
+    let cloud = AgentFeed.Agent(paneKey: "api", state: "working", repo: "AetherCloud",
+      title: "Queue health", workspace: "API", orcaSessionId: "demo-cloud", kind: "chat",
+      hostId: "local", lastAssistantMessage: nil)
+    let parts = AgentFeed.Agent(paneKey: "parts", state: "waiting", repo: "PartWise",
+      title: "Parts import", workspace: "Parts", orcaSessionId: "demo-parts", kind: "chat",
+      hostId: "local", lastAssistantMessage: nil)
+    attention.directory = Conductor(bots: attention.directory.bots + [
+      .init(id: "cloud", name: "AetherCloud", home: "demo-cloud", paused: false),
+      .init(id: "parts", name: "PartWise", home: "demo-parts", paused: false)],
+      groups: [], sessions: [chat, cloud, parts])
+    attention.activity.snapshot = ActivitySnapshot(scope: "Store", projects: [
+      .init(scope: "Store", active: 3, blocked: 1, lastChange: Date().addingTimeInterval(-120))],
+      tasks: [.init(title: "Verify guest checkout on mobile", state: "active", owner: "codex:fixture")],
+      fetched: Date().addingTimeInterval(-4))
+    attention.activity.orcaFetched = Date().addingTimeInterval(-2)
     reviewing.startConversation(desk)
     reviewResponse?("Ask Store to fix checkout")
     reviewing.listening = true
     let content = VStack(alignment: .center, spacing: 20) {
       VoicePanel(desk: desk, voice: voice, attention: attention)
       HStack(alignment: .top, spacing: 20) {
-        VoicePanel(desk: desk, voice: live, attention: attention)
+        VoicePanel(desk: desk, voice: live, attention: attention, activityOpen: true)
         VoicePanel(desk: desk, voice: reviewing, attention: attention)
       }
     }.padding(30).background(Color(white: 0.85))
@@ -64,8 +81,9 @@ import SwiftUI
     }
     host.cacheDisplay(in: host.bounds, to: bitmap)
     try bitmap.representation(using: .png, properties: [:])?.write(
-      to: URL(fileURLWithPath: "preview.png"))
+      to: output.appendingPathComponent("preview.png"))
 
+    if CommandLine.arguments.contains("--activity-only") { return }
     let settings = NSHostingView(
       rootView: VoiceSettingsView(
         voice: voice, desk: desk, speaker: voice.speaker, session: voice.session,
@@ -79,7 +97,7 @@ import SwiftUI
     }
     settings.cacheDisplay(in: settings.bounds, to: shot)
     try shot.representation(using: .png, properties: [:])?.write(
-      to: URL(fileURLWithPath: "settings.png"))
+      to: output.appendingPathComponent("settings.png"))
     var measured: [CGFloat] = []
     let bar = NSHostingController(
       rootView: VoicePanel(
@@ -95,6 +113,6 @@ import SwiftUI
     voice.listening = true
     RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     print("Measured widths", measured)
-    guard measured.first == 148, measured.last == 196 else { throw CocoaError(.coderInvalidValue) }
+    guard measured.first == 360, measured.last == 360 else { throw CocoaError(.coderInvalidValue) }
   }
 }

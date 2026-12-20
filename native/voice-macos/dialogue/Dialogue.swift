@@ -6,16 +6,23 @@ import Foundation
     let empty = Conductor(bots: [], groups: [], sessions: [])
     precondition(empty.answer(question) == empty.answer("What is AetherCloud working on?"))
     let latest = "Orca, what's the latest from EtherCloud?"
-    precondition(empty.answer(latest)?.contains(" AetherCloud ") == true)
+    precondition(empty.answer(latest)?.contains("AetherCloud") == true)
     let bot = Conductor.Bot(id: "1", name: "EtherCloud", home: "2", paused: false)
     let exact = Conductor(bots: [bot], groups: [], sessions: [])
-    precondition(exact.answer(question)?.contains(" EtherCloud ") == true)
-    precondition(exact.answer(latest)?.contains(" EtherCloud ") == true)
+    precondition(exact.answer(question)?.contains("EtherCloud") == true)
+    precondition(exact.answer(latest)?.contains("EtherCloud") == true)
     let root = URL(fileURLWithPath: CommandLine.arguments[1])
     let desk = Desk(file: root.appendingPathComponent("desk"), binary: root.appendingPathComponent("missing"))
     desk.book.folder = root.path
     var respond: ((String) -> Void)?
     let voice = Voice { _, reply in respond = reply }
+    let attention = Attention()
+    let home = AgentFeed.Agent(paneKey: "p", state: "working", repo: "AetherCloud",
+      title: "Updates", workspace: "Orchard", orcaSessionId: "00000000-0000-4000-8000-000000000001",
+      kind: "chat", hostId: "local", lastAssistantMessage: "Checking dependencies.")
+    attention.directory = Conductor(bots: [.init(id: "b", name: "AetherCloud",
+      home: home.orcaSessionId!, paused: false)], groups: [], sessions: [home])
+    voice.attention = attention
     voice.conducting = true
     voice.mode = .hosted
     voice.allowFinalReview = { true }
@@ -42,7 +49,8 @@ import Foundation
         : events.contains { $0.hasSuffix("review interrupted") } ? " interrupted" : ""
       let state = voice.reviewed != nil ? "review" : voice.collecting ? "listening" : "chat"
       let draft = desk.book.draft.replacingOccurrences(of: "\n", with: "|")
-      let playback = voice.cue.hasPrefix("Use ") || voice.cue.hasPrefix("No reply") ? " heard=\(voice.cue)" : ""
+      let playback = ["Use ", "No reply", "1 sessions", "1 session,", "No sessions", "AetherCloud", "Yes, I’ll"]
+        .contains(where: voice.cue.hasPrefix) ? " heard=\(voice.cue)" : ""
       print("\(state)\(outcome) calls=\(calls) draft=\(draft.isEmpty ? "-" : draft)\(playback)")
     }
     let archive = try String(contentsOf: desk.archive, encoding: .utf8)

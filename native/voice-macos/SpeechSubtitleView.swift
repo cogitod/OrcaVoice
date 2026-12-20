@@ -578,6 +578,8 @@ struct VoicePanel: View {
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
+  @State var activityOpen = false
+  @AppStorage("voiceShowActivity") private var showActivity = true
   @State private var confirmShare = false
   @State private var settings = false
   @AppStorage("voiceCloudContext") private var cloudAllowed = false
@@ -585,12 +587,19 @@ struct VoicePanel: View {
   @AppStorage("showVoiceTranscript") private var transcript = false
 
   var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
+  private var projectName: String {
+    desk.book.folder.isEmpty ? "" : URL(fileURLWithPath: desk.book.folder).lastPathComponent
+  }
   var status: String {
+    if let operation = voice.operation { return operation }
+    if voice.thinking {
+      if voice.session.lastModel == .hosted { return voice.compiling ? "Luna reviewing" : "Thinking with Luna" }
+      return "Processing context"
+    }
     if voice.speaking { return voice.listening ? "Speaking · Mic on" : "Speaking" }
     if voice.reviewed != nil { return "Confirm" }
     if voice.pending != nil { return "Codex · Mic on" }
     if voice.collecting { return "Taking notes" }
-    if voice.thinking { return voice.stateLabel }
     if attention.sending { return "Sending" }
     if voice.listening { return "Listening" }
     if voice.conversation { return "Speaking" }
@@ -603,7 +612,7 @@ struct VoicePanel: View {
     if voice.needsLuna || voice.reviewed != nil || !desk.warning.isEmpty || !voice.notice.isEmpty {
       return .blocked
     }
-    if voice.thinking || voice.speaking { return .processing }
+    if voice.operation != nil || voice.thinking || voice.speaking { return .processing }
     return voice.listening ? .listening : .idle
   }
   var caption: String {
@@ -633,9 +642,16 @@ struct VoicePanel: View {
       Button(action: toggleVoice) {
         HStack(spacing: 9) {
           VoiceOrb(mode: indicator, size: 34)
+          if showActivity {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(status).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+              Text(voice.subject ?? (projectName.isEmpty ? "Orca Voice" : projectName))
+                .font(.caption).foregroundStyle(Theme.Colors.textTertiary).lineLimit(1)
+            }
+          }
           Spacer(minLength: 0)
           VoiceWave(active: voice.listening || voice.speaking || voice.thinking).frame(
-            width: active ? 78 : 54, height: 30)
+            width: showActivity ? 52 : (active ? 78 : 54), height: 30)
           if active {
             Image(systemName: "stop.fill").font(.caption)
           }
@@ -687,15 +703,19 @@ struct VoicePanel: View {
     } else {
       VStack(spacing: 0) {
         controls
+        if showActivity {
+          SpeechSubtitleActivity(attention: attention, activity: attention.activity,
+            voice: voice, project: projectName, expanded: $activityOpen)
+        }
         shareControl
-        if transcript && !caption.isEmpty {
+        if (transcript || (showActivity && voice.reviewed != nil)) && !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 17).padding(.vertical, 13)
         }
       }
-      .frame(width: transcript && !caption.isEmpty ? 350 : (active ? 196 : 148))
+      .frame(width: showActivity ? 360 : (transcript && !caption.isEmpty ? 350 : (active ? 196 : 148)))
       .foregroundStyle(Theme.Colors.textPrimary)
       .background(Theme.Colors.surface)
       .clipShape(RoundedRectangle(cornerRadius: 24))
@@ -709,6 +729,7 @@ struct VoicePanel: View {
       }
       .contextMenu {
         Button("Voice Settings…") { settings = true }
+        Toggle("Show activity", isOn: $showActivity)
         Toggle("Live transcript", isOn: $transcript)
         if voice.pending != nil {
           Button("Cancel Codex task") { voice.cancelWork() }

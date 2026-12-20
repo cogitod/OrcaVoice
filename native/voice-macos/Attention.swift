@@ -168,6 +168,8 @@ struct DispatchReview: Identifiable {
 }
 
 final class Attention: ObservableObject {
+  let activity = VoiceActivity()
+  var vocabulary = VoiceVocabulary(folder: "")
   @Published var directory = Conductor(bots: [], groups: [], sessions: [])
   @Published var sessions: [AgentFeed.Agent] = []
   @Published var sending = false
@@ -242,21 +244,33 @@ final class Attention: ObservableObject {
 
     if voice?.conversation != true { voice?.cancelReply() }
   }
-  func update() {
+  func refreshActivity(force: Bool = false) {
     guard let desk, let voice else { return }
+    let folder = desk.book.folder
+    let selected = folder.isEmpty ? "" : URL(fileURLWithPath: folder).lastPathComponent
+    activity.update(scope: voice.activityScope ?? selected, active: voice.conversation, force: force)
+  }
+
+  func update(force: Bool = false) {
+    guard let desk, let voice else { return }
+    refreshActivity(force: force)
     if tick % 30 == 0 { voice.checkWork(desk) }
-    if tick % (voice.conversation ? 5 : 15) == 0 && !polling {
+    if (force || tick % (voice.conversation ? 5 : 15) == 0) && !polling {
       polling = true
+      let folder = desk.book.folder
       DispatchQueue.global(qos: .utility).async {
+        let vocabulary = VoiceVocabulary.read(folder)
         let feed = AgentFeed.read()
         let directory = feed.map { Conductor.read($0.result.agents) }
         let inbox =
           DesktopRuntime.enabled ? directory.flatMap { DesktopRuntime.items($0.bots) } : nil
         DispatchQueue.main.async {
+          if desk.book.folder == folder { self.vocabulary = vocabulary }
           self.polling = false
           self.unavailable = feed == nil || feed?.result.truncated == true
           if let feed, let directory {
             self.directory = directory
+            if !self.unavailable { self.activity.orcaFetched = Date() }
             if let inbox {
               voice.receiveInbox(inbox.filter { self.inbox?.contains($0) != true })
             }
@@ -332,5 +346,116 @@ final class Attention: ObservableObject {
       approved
         ? (words == nil ? "Cancelled." : "Continuing in Orca Voice.")
         : "No change. Please try again.")
+  }
+}
+
+struct ProjectActivity {
+  let scope: String
+  let active, blocked: Int
+  let lastChange: Date?
+}
+
+struct TaskActivity {
+  let title, state: String
+  let owner: String?
+}
+
+struct ActivitySnapshot {
+  let scope: String
+  let projects: [ProjectActivity]
+  let tasks: [TaskActivity]
+  let fetched: Date
+
+  static func read(_ scope: String, using service: Breathe) throws -> Self {
+    let response = try service.call("scope_summary_read", ["limit": 30])
+    guard let rows = response["scopes"] as? [Breathe.Object] else { throw Breathe.Failure.invalid }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let projects = rows.compactMap { row -> ProjectActivity? in
+      guard let name = row["name"] as? String, let work = row["work"] as? Breathe.Object,
+        let active = work["active"] as? Int, let blocked = work["blocked"] as? Int else { return nil }
+      return ProjectActivity(scope: name, active: active, blocked: blocked,
+        lastChange: (row["newest_activity_at"] as? String).flatMap(formatter.date))
+    }
+    let tasks = try scope.isEmpty ? [] : service.tasks(scope)
+    let summaries = tasks.compactMap { row -> TaskActivity? in
+      guard let title = row["title"] as? String, let status = row["status"] as? String else { return nil }
+      let claim = row["claim"] as? Breathe.Object
+      let client = claim?["active"] as? Bool == true ? claim?["client_instance_id"] as? String : nil
+      return TaskActivity(title: String(title.prefix(100)), state: status,
+        owner: client.map { String($0.prefix(14)) })
+    }
+    return Self(scope: scope, projects: projects, tasks: summaries, fetched: Date())
+  }
+}
+
+struct DictationStatus: Decodable {
+  let state: String
+  let noSpeech: Bool
+  enum CodingKeys: String, CodingKey { case state, text }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    state = try fields.decode(String.self, forKey: .state)
+    noSpeech = state == "error" && (try? fields.decode(String.self, forKey: .text)) == "No speech detected"
+  }
+
+  static func recent() -> String? {
+    let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hammerspoon/stt-result.json")
+    guard let info = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
+      info.isRegularFile == true, let size = info.fileSize, size < 65536,
+      let date = info.contentModificationDate, Date().timeIntervalSince(date) < 60,
+      let data = try? Data(contentsOf: file), let report = try? JSONDecoder().decode(Self.self, from: data)
+    else { return nil }
+    switch report.state {
+    case "recording": return "Right Option · Recording"
+    case "transcribing": return "Right Option · Transcribing"
+    case "error": return report.noSpeech ? "Right Option · No speech detected" : "Right Option · Dictation error"
+    default: return nil
+    }
+  }
+}
+
+final class VoiceActivity: ObservableObject {
+  @Published var snapshot: ActivitySnapshot?
+  @Published var failed = false
+  @Published var fetching = false
+  @Published var orcaFetched: Date?
+  @Published var dictation: String?
+  private let reader = Breathe()
+  private var requested: String?
+  private var nextRead = Date.distantPast
+  private var checkingKey = false
+
+  func update(scope: String, active: Bool, force: Bool = false) {
+    if !checkingKey {
+      checkingKey = true
+      DispatchQueue.global(qos: .utility).async {
+        let status = DictationStatus.recent()
+        DispatchQueue.main.async {
+          self.checkingKey = false
+          if self.dictation != status { self.dictation = status }
+        }
+      }
+    }
+    if requested != scope {
+      requested = scope
+      snapshot = nil
+      failed = false
+      nextRead = .distantPast
+    }
+    let age = snapshot.map { Date().timeIntervalSince($0.fetched) } ?? .infinity
+    guard !fetching, force || nextRead <= Date() || (active && !failed && age >= 5) else { return }
+    fetching = true
+    reader.queue.async {
+      let result = try? ActivitySnapshot.read(scope, using: self.reader)
+      DispatchQueue.main.async {
+        self.fetching = false
+        guard self.requested == scope else { return }
+        self.failed = result == nil
+        if let result { self.snapshot = result }
+        self.nextRead = Date().addingTimeInterval(active && result != nil ? 5 : 15)
+      }
+    }
   }
 }
