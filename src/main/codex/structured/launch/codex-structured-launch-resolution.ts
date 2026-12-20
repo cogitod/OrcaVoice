@@ -1,7 +1,7 @@
+import { deliverCodexTools } from './codex-voice-memory'
 import { sharedCodexServerPool } from '../../app-server/shared-servers/codex-shared-server-pool'
 import { waitForConfirmedCodexThreadUnload } from '../../app-server/codex-thread-closings'
 import { KeptProviderRelayUnreachableError } from '../../../provider-relay/app-provider-relays'
-import { deliverHostMcpServers } from '../../../mcp-servers/session-host-mcp-delivery'
 import { pooledRelayRunOf as codexPooledRunOf } from '../../../provider-relay/provider-relay-pooled-runs'
 import { pinProviderRelayFront } from '../../../provider-relay/provider-relay-front-pins'
 import { agentOwnMcpServerNames } from '../../../mcp-servers/agent-own-mcp-server-names'
@@ -221,21 +221,29 @@ export function codexStructuredLaunchPart(
       })
     }
     const linkedSkills = await basis.linkedSkills()
-    const developerInstructions = await basis.instructions(
+    const baseInstructions = await basis.instructions(
       linkedSkillsSection(linkedSkills.projects, [])
     )
     // Codex merges a same-named server from Orca into one of its own, so that one runs alone.
     // Its tools may take the daemon's front unless the run is kept on a shared server, which has
     // none; a launch given one runs on its own relayed app-server even with sharing on (opener).
     const offered = await basis.toolServers(!configuredProgram && !kept && !basis.start?.passive)
-    const tools = await deliverHostMcpServers(record.sessionId, 'Codex', offered, async () => [
+    const ownedNames = async () => [
       ...(await agentOwnMcpServerNames(
         'codex',
         { ...environment, CODEX_HOME: codexHome, ORCA_CODEX_HOME: undefined },
         launchDirectory
       )),
       ...codexArgsMcpServerNames(args)
-    ])
+    ]
+    const { tools, developerInstructions, config } = await deliverCodexTools(
+      basis,
+      offered,
+      launchDirectory,
+      Boolean(configuredProgram),
+      ownedNames,
+      baseInstructions
+    )
     // A front only the skipped host servers needed isn't this launch's: it may share a server.
     if (offered.front !== null && !tools.usesRelay) {
       pinProviderRelayFront(record.sessionId, null)
@@ -272,7 +280,9 @@ export function codexStructuredLaunchPart(
         // A custom command may be a wrapper that depends on its folder; it never shares a server.
         ...(configuredProgram ? { customCommand: true } : {}),
         // A token this app's tool relay issued for this run ends with it, so the agent does too.
-        ...(tools.appBound ? { appBoundGrants: true as const } : {}),
+        ...(tools.appBound || (config && 'mcp_servers.orca_memory.url' in config)
+          ? { appBoundGrants: true as const }
+          : {}),
         // Before the user's args: a later -c table replaces this one, so their hooks.state wins.
         args: [...prefixArgs, ...codexOrcaHooksOffArgs(codexHome), ...args, 'app-server'],
         codexHome: accountHome.path,
@@ -296,7 +306,7 @@ export function codexStructuredLaunchPart(
                 )
             }
           : {}),
-        ...(threadConfig ? { threadConfig } : {}),
+        ...(threadConfig || config ? { threadConfig: { ...threadConfig, ...config } } : {}),
         ...(basis.readOnly && threadConfig ? { readOnly: basis.readOnly } : {}),
         ...(basis.readOnly ? { ephemeral: true as const } : {}),
         ...(!basis.readOnly && deps.backgroundCompaction?.() === true

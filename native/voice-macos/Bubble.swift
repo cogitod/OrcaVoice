@@ -138,13 +138,40 @@ final class App: NSObject, NSApplicationDelegate {
     }
   }
 
+  private var termination: DispatchSourceSignal?
+  private var parentExit: DispatchSourceProcess?
+  private var ownership: Int32 = -1
+
+  private func superviseDesktop() {
+    let quit = { NSApp.terminate(nil) }
+    signal(SIGTERM, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    source.setEventHandler(handler: quit)
+    termination = source
+    source.resume()
+    let parent = getppid()
+    guard parent > 1 else { quit(); return }
+    let watcher = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
+    watcher.setEventHandler(handler: quit)
+    parentExit = watcher
+    watcher.resume()
+    if getppid() != parent { quit() }
+  }
+
   private var presentation: AnyCancellable?
   private var engaged = false
   var status: AnyCancellable?
   static func main() {
     signal(SIGPIPE, SIG_IGN)
+    let directory = CodexProjects.directory
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    let lock = open(directory.appendingPathComponent("voice.lock").path,
+      O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
     let app = NSApplication.shared
     let delegate = App()
+    delegate.ownership = lock
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
   }
@@ -163,6 +190,7 @@ final class App: NSObject, NSApplicationDelegate {
     panel.setFrame(rect, display: true)
   }
   func applicationDidFinishLaunching(_ note: Notification) {
+    if DesktopRuntime.enabled { superviseDesktop() }
     panel = Panel(
       contentRect: NSRect(x: 0, y: 0, width: 420, height: 385),
       styleMask: [.borderless, .nonactivatingPanel],
@@ -243,6 +271,9 @@ final class App: NSObject, NSApplicationDelegate {
     voice.hush()
   }
   func applicationWillTerminate(_ notification: Notification) {
+    desk.shutdown()
+    voice.conversationEngine.cancel()
+    voice.conversationEngine.closeLocal()
     if let muteKey { UnregisterEventHotKey(muteKey) }
     if let keyHandler { RemoveEventHandler(keyHandler) }
     if panel.isVisible {

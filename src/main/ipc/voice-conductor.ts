@@ -6,6 +6,10 @@ import {
 import { translateMain } from '../i18n/main-i18n'
 import { app, type Menu, type MenuItemConstructorOptions } from 'electron'
 import { spawnProcess } from '@orca/process-host'
+import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
+import { existsSync } from 'node:fs'
+import { desktopMemory, startDesktopMemory } from './embedded-breathe'
+import { closeCodexBriefs } from './embedded-codex-memory'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -18,6 +22,7 @@ import {
 import { ORCHESTRATION_CONTRACT_VERSION } from '../../shared/orchestration/orchestration-runtime-capabilities'
 
 const methods = new Set([
+  'memory.call',
   'agent.list',
   'agent.read',
   'agent.wait',
@@ -30,15 +35,62 @@ const methods = new Set([
 ])
 let host: { dispatcher: RpcDispatcher; runtime: OrcaRuntimeService } | undefined
 let launching = false
+let stopping = false
 let voice: ReturnType<typeof spawnProcess> | undefined
 export function bindVoiceRuntime(dispatcher: RpcDispatcher, runtime: OrcaRuntimeService): void {
+  if (process.platform !== 'darwin' || stopping || isHostShuttingDown()) {
+    return
+  }
   host = { dispatcher, runtime }
+  if (!existsSync(executable())) {
+    return
+  }
+  const legacy = join(
+    app.getPath('home'),
+    'Library',
+    'LaunchAgents',
+    'com.cogitod.breathe-mcp.plist'
+  )
+  if (existsSync(legacy) && !process.env.ORCA_BREATHE_ROOT) {
+    console.warn('[voice] Existing Breathe LaunchAgent retained pending data handover')
+  } else {
+    const root =
+      process.env.ORCA_BREATHE_ROOT ?? join(app.getPath('appData'), 'Orca Voice', 'Breathe')
+    const memory = startDesktopMemory(resourceDirectory(), root)
+    void memory.ready.then((ready) => {
+      if (!ready && !stopping) {
+        console.warn('[voice] Embedded memory unavailable. Check root ownership and installation.')
+      }
+    })
+  }
+  launchOrcaVoice()
 }
-function executable(): string {
-  const root = app.isPackaged
+
+export async function shutdownOrcaVoice(): Promise<void> {
+  stopping = true
+  host = undefined
+  const child = voice
+  const closed = child
+    ? new Promise<void>((resolve) => {
+        const deadline = setTimeout(() => child.kill('SIGKILL'), 2500)
+        child.once('close', () => {
+          clearTimeout(deadline)
+          resolve()
+        })
+        child.kill()
+      })
+    : Promise.resolve()
+  await Promise.all([closed, closeCodexBriefs()])
+  await desktopMemory()?.stop()
+}
+
+function resourceDirectory(): string {
+  return app.isPackaged
     ? process.resourcesPath
     : join(app.getAppPath(), 'native', 'voice-macos', '.build')
-  return join(root, 'Orca Voice.app', 'Contents', 'MacOS', 'OrcaVoice')
+}
+function executable(): string {
+  return join(resourceDirectory(), 'Orca Voice.app', 'Contents', 'MacOS', 'OrcaVoice')
 }
 export function voiceMenuItems(): MenuItemConstructorOptions[] {
   return process.platform === 'darwin'
@@ -74,9 +126,9 @@ function launchOrcaVoice(): void {
   }
   const { dispatcher, runtime } = host
   launching = true
-  void ensureSpeechServiceFactories()
+  void Promise.all([ensureSpeechServiceFactories(), desktopMemory()?.ready])
     .then(() => {
-      if (host?.dispatcher === dispatcher) {
+      if (host?.dispatcher === dispatcher && !isHostShuttingDown()) {
         startHelper(dispatcher, getSpeechModelManager(runtime.requireStore()).getModelsDir())
       }
     })
@@ -89,10 +141,13 @@ function launchOrcaVoice(): void {
 function startHelper(dispatcher: RpcDispatcher, modelsDir: string): void {
   const child = spawnProcess({
     program: executable(),
-    args: ['--orca-desktop'],
+    args: ['--orca-desktop', ...(desktopMemory() ? ['--embedded-memory'] : [])],
     stdio: 'pipe',
     env: {
       HOME: app.getPath('home'),
+      ...(process.env.CFFIXED_USER_HOME
+        ? { CFFIXED_USER_HOME: process.env.CFFIXED_USER_HOME }
+        : {}),
       ORCA_SPEECH_MODELS_DIR: modelsDir,
       PATH: '/usr/bin:/bin',
       ...(process.env.ORCA_BACKGROUND_LAUNCH === '1' ? { ORCA_BACKGROUND_LAUNCH: '1' } : {})
@@ -102,10 +157,8 @@ function startHelper(dispatcher: RpcDispatcher, modelsDir: string): void {
   const stop = (): void => {
     child.kill()
   }
-  app.once('before-quit', stop)
   child.once('close', () => {
     voice = undefined
-    app.off('before-quit', stop)
   })
   child.on('error', stop)
   child.stdin.on('error', stop)
@@ -132,6 +185,15 @@ function startHelper(dispatcher: RpcDispatcher, modelsDir: string): void {
       if (child.stdin.writable) {
         child.stdin.write(`${JSON.stringify({ id, result })}\n`)
       }
+    }
+    if (method === 'memory.call') {
+      const memory = desktopMemory()
+      if (!memory) {
+        reply(null)
+        return
+      }
+      void memory.call(params).then(reply, () => reply(null))
+      return
     }
     void dispatcher
       .dispatch(

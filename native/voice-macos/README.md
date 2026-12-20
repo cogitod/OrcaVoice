@@ -4,6 +4,35 @@ Tap **Talk to Orca** once. Speak naturally. Orca listens, answers aloud, and che
 
 ![Orca Voice at rest, listening and confirming a request](preview.png)
 
+## Desktop lifecycle in build 23
+
+On macOS the desktop runtime starts Voice and an in-process Rust Breathe worker together. Voice uses the inherited Orca pipe. Codex gets a session-specific, read-only `context_resume` tool for connected local projects through an authenticated loopback endpoint inside Orca. Orca rechecks the folder mapping before returning a brief. Closing the chat revokes its grant. Committing to quit stops the Voice child, closes the endpoint and drains the worker. No separate Breathe executable is packaged. Models and the microphone are activated on demand.
+
+**Existing installations.** A pre-existing `com.cogitod.breathe-mcp.plist` keeps the legacy server in charge to avoid opening a second store. The existing standalone app must quit before using the bundled bubble. The desktop never stops unrelated processes. Standalone Voice still requires an external Breathe endpoint. On clean installs the embedded worker uses `~/Library/Application Support/Orca Voice/Breathe`. For a planned migration, identify the existing data root, verify a restorable backup, and coordinate stopping the old owner and its other clients first. The desktop accepts an absolute `ORCA_BREATHE_ROOT` for an explicit root. The exclusive lease prevents a second writer. Never point a test at live data. External MCP registrations remain independent.
+
+**Building.** Use the BreatheMCP checkout at `../Cogito/BreatheMCP` relative to the repository root, or set `ORCA_BREATHE_SOURCE` to an absolute checkout path. The build extracts the pinned commit from Git without changing that checkout. Install Rust 1.92 or newer, Xcode and Node with Node-API headers. The macOS native build runs `pnpm build:voice-macos`. The desktop package includes the signed Voice app, native addon and worker. The addon must match the desktop CPU architecture.
+
+With workspace packages built, Electron installed and Codex on PATH, run these checks from the repository root. They use disposable data and no model inference.
+
+```sh
+ORCA_BACKGROUND_LAUNCH=1 one-build pnpm build:voice-macos
+ORCA_BACKGROUND_LAUNCH=1 node native/breathe-embedded/check.mjs native/voice-macos/.build
+ORCA_BACKGROUND_LAUNCH=1 one-build node native/breathe-embedded/check-desktop.mjs
+```
+
+The desktop check exercises the real lifecycle module in a hidden Electron fixture with an empty agent directory and a synthetic speech model path. It launches the actual Swift helper and Codex app-server, checks scope enforcement, quits and reopens.
+
+## Codex project memory
+
+Select a folder, stop listening, then open **Settings → Advanced → Memory**. Check the proposed Breathe scope and choose **Connect this folder**. Choose a distinct scope for unrelated projects with the same folder name. Connecting two folders to one scope deliberately shares memory between them.
+
+- Say **Remember for Codex the project bird is a kestrel**. Review the words and scope, then say **Confirm memory** within a minute or **No** to cancel. Say **Codex memory** to hear recent context and **Read full reply** for details.
+- The Memory tab can add a decision, preference or handoff, refresh recent records and export the displayed summary. Disconnect stops automatic sharing on future launches. Saved records, existing threads, local history and independent MCP settings remain.
+- Voice retrieves a bounded brief for each connected local job. The hosted Codex model receives that context. The existing read-only and approved-edit sandboxes still apply. Voice records run status and execution evidence, then links the first nonempty reply line, up to 900 characters, as a handoff. Keep sensitive information out of replies. Completion marks the run only. Check History if a write is unconfirmed.
+- New local Codex chats in embedded mode use a scoped brief. Existing user MCP registrations are separate. Remote, custom, passive, bot and restricted read-only launches get no new configuration. Other agents retain their settings.
+
+The folder map lives in `~/Library/Application Support/Orca Voice/codex-projects.json`. Run `./check-codex-memory.sh` for two real read-only Codex requests with synthetic data and in-memory Breathe responses. The check uses your Codex allowance.
+
 ## Activity in build 21
 
 The voice bar shows the current operation, project or bot and counts of working and waiting sessions. Click the activity row for bot homes, related and active sessions, current project work and recent BreatheMCP activity. Links mark names related to the project or recent turns. The refresh arrow reads both sources. Turn off **Show activity** in the context menu for the small waveform.
@@ -66,7 +95,7 @@ The installer builds locally and signs the app ad hoc. To upgrade, quit the app 
 
 Use Node 22 or later. The installer records the local Node executable path. Rebuild if that path changes. Install Orca in `/Applications` with its transcribe-cpp runtime and download Silero VAD v6.2 and Parakeet Unified EN through Orca. Orca Voice reads the existing Orca speech catalog and model directory. It uses Unified for streaming when installed, or Parakeet TDT v3 or v2 for utterance-level recognition. No separate voice model download is required.
 
-Use `./install.sh --stage` to build under `~/Applications/.orca-voice-stage` for an upgrade. Use `./install.sh --desktop` before building Orca to include the helper from `.build`. Launch **Orca Voice** from that desktop build for native room posts and inbox replies. The standalone helper cannot access the desktop pipe.
+Use `./install.sh --stage` to build under `~/Applications/.orca-voice-stage` for an upgrade. Use `./install.sh --desktop` before building Orca to include the helper from `.build`. Bundled Voice starts with the desktop and supports native room posts and inbox replies. The standalone helper cannot access the desktop pipe.
 
 ## One conversation
 
@@ -147,7 +176,7 @@ All three returned eight parseable replies and retained Sunday and the peanut re
 
 ## Check
 
-Run `one-build xcrun swiftc -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift LocalContext.swift VoiceRouting.swift Conversation.swift Voice.swift Orb.swift Attention.swift check.swift -o "$TMPDIR/orca-voice-check"` and execute that binary. On machines without the shared build queue, omit `one-build`. It uses a disposable fixture without network requests. For live acceptance, check microphone denial and permission, pause and resume, hide and reopen, a read-only question and Stop, then a confirmed edit in a disposable checkout.
+Run `one-build xcrun swiftc -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift CodexMemory.swift Breathe.swift Conductor.swift LocalContext.swift VoiceRouting.swift Conversation.swift Voice.swift Orb.swift Attention.swift check.swift -o "$TMPDIR/orca-voice-check"` and execute that binary. On machines without the shared build queue, omit `one-build`. It uses a disposable fixture without network requests. For live acceptance, check microphone denial and permission, pause and resume, hide and reopen, a read-only question and Stop, then a confirmed edit in a disposable checkout.
 
 The offline check covers 100 simulated turns, receipt validation, ambiguous and paused destinations, group membership changes and stale authorization. Add `--live` to inspect local Orca availability. Add `--local` to test Qwen or `--luna` for one hosted call on the synthetic two-project request. Run `bash speech-check.sh "$TMPDIR/orca-voice-check"` with ffmpeg installed for synthetic speech and a simulated desktop pipe. This bypasses the physical microphone and sends no bot messages. The optional `--routing` and `--hosted` checks each spend one ChatGPT call on synthetic input and send no bot messages.
 

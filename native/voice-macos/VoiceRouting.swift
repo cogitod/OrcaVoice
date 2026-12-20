@@ -76,6 +76,7 @@ extension Breathe {
 
 struct VoiceAction {
   enum Target {
+    case note(String, String)
     case control(OrcaControl)
     case alias(String, String?)
     case peer(Breathe.Peer, String)
@@ -88,6 +89,7 @@ struct VoiceAction {
   var valid: Bool { ProcessInfo.processInfo.systemUptime < deadline }
 
   var confirmation: String {
+    if case .note = target { return "confirm memory" }
     if case .control = target { return "confirm change" }
     if case .alias = target { return "confirm change" }
     return "confirm message"
@@ -95,6 +97,7 @@ struct VoiceAction {
 
   var description: String {
     switch target {
+    case .note(let scope, let text): return "Save this decision in \(scope)? \(text)"
     case .alias(let heard, let term):
       return term.map { "Remember \(heard) as \($0) for this project" }
         ?? "Forget the alias \(heard)"
@@ -107,6 +110,12 @@ struct VoiceAction {
   func perform(_ breathe: Breathe, authorized: () -> Bool) -> String {
     func current() -> Bool { valid && authorized() }
     switch target {
+    case .note(let scope, let text):
+      guard CodexProjects.scope(folder) == scope, current() else { return "Nothing saved." }
+      guard (try? breathe.saveCodexNote(scope, kind: "decision", content: text)) != nil else {
+        return "Save unconfirmed. Check project memory before retrying."
+      }
+      return "Decision saved in " + scope + "."
     case .alias(let heard, let term):
       var entries = VoiceVocabulary(folder: folder).learned
       entries[Conductor.key(heard)] = term

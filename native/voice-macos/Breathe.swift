@@ -12,7 +12,17 @@ final class Breathe {
   }
   let queue = DispatchQueue(label: "orca.voice.breathe", qos: .utility)
   let call: Call
-  init(call: Call? = nil) { self.call = call ?? Transport().call }
+  static let embedded = DesktopRuntime.enabled && CommandLine.arguments.contains("--embedded-memory")
+  init(call: Call? = nil) {
+    if let call { self.call = call }
+    else if Self.embedded {
+      self.call = { name, arguments in
+        guard let result = DesktopRuntime.call("memory.call", ["name": name, "arguments": arguments])
+        else { throw Failure.offline }
+        return result
+      }
+    } else { self.call = Transport().call }
+  }
 
   static func scope(_ mode: ConversationMode) -> String {
     switch mode {
@@ -226,7 +236,7 @@ final class Breathe {
           "initialize",
           [
             "protocolVersion": "2025-06-18", "capabilities": Object(),
-            "clientInfo": ["name": "orca-voice", "version": "21"],
+            "clientInfo": ["name": "orca-voice", "version": "23"],
           ])
         _ = try post("notifications/initialized", [:])
       }

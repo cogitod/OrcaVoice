@@ -23,7 +23,7 @@ struct VoiceVocabulary {
       let name = row[0]
       guard !name.isEmpty, name.count <= 100, row[1].hasPrefix("/") else { continue }
       result.repositories.append(name)
-      let scope = URL(fileURLWithPath: row[1]).lastPathComponent
+      let scope = CodexProjects.reportScope(row[1])
       result.scopes[Conductor.key(name), default: []].insert(scope)
       result.scopes[Conductor.key(scope), default: []].insert(scope)
       if folder == row[1] || folder.hasPrefix(row[1] + "/") {
@@ -190,7 +190,7 @@ extension Conductor {
         ?? (id == "aethercloud" ? "AetherCloud" : nil)
     else { return nil }
     let candidates = vocabulary.scopes[id] ?? []
-    let scope = Self.key(folder) == id ? folder
+    let scope = Self.key(folder) == id ? CodexProjects.reportScope(vocabulary.folder)
       : candidates.count == 1 ? candidates.first : nil
     let owners = bots.filter { Self.key($0.name) == id }
     let chats = local.filter { chat in
@@ -367,6 +367,10 @@ extension OrcaControl {
 
 extension Breathe {
   func projectReport(_ scope: String, query: String) throws -> [String] {
+    if ["codex memory", "project memory", "codex handoff"].contains(query) {
+      let text = try codexContext(scope)
+      return text.components(separatedBy: "\n\n").filter { !$0.isEmpty }
+    }
     if query == "project evidence" { return [try evidence(scope)] }
     if query == "project tasks" {
       return try tasks(scope).prefix(5).compactMap { row in

@@ -477,12 +477,15 @@ struct VoiceSettingsView: View {
           Text("Voice").tag(0)
           Text("Intelligence").tag(1)
           Text("Listening & Privacy").tag(2)
+          Text("Memory").tag(4)
           Text("Diagnostics & Feedback").tag(3)
         }.pickerStyle(.segmented).labelsHidden()
         switch tab {
         case 1: intelligence
         case 2: listening
         case 3: diagnostics
+        case 4: CodexMemorySettings(folder: desk.book.folder)
+          .id(desk.book.folder).disabled(locked || desk.book.jobs.contains { [.running, .waiting].contains($0.phase) })
         default: speech
         }
       }

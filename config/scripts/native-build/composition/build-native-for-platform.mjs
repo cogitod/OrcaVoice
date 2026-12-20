@@ -26,6 +26,9 @@ if (process.platform !== 'darwin') {
 if (process.env.ORCA_REUSE_MACOS_NATIVE_HELPERS === '1') {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..')
   const cachedOutputs = [
+    'native/voice-macos/.build/Orca Voice.app/Contents/MacOS/OrcaVoice',
+    'native/voice-macos/.build/orca-breathe.node',
+    'native/voice-macos/.build/orca-breathe.cjs',
     'native/computer-use-macos/.build/release/orca-computer-use-macos',
     'native/computer-use-macos/.build/release/Orca Computer Use.app/Contents/MacOS/orca-computer-use-macos',
     'native/keyboard-layout-macos/.build/release/orca-keyboard-layout',
@@ -70,6 +73,7 @@ const exitCodes = await Promise.all(
     'build:notification-status-macos',
     'build:process-footprint-macos',
     'build:menu-bar-macos',
+    'build:voice-macos',
     'build:socket-owner-macos',
     'build:worktree-cow-clone'
   ].map((scriptName) => runPnpmScript(scriptName))

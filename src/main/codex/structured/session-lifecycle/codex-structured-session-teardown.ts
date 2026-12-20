@@ -1,3 +1,4 @@
+import { revokeCodexBrief } from '../../../ipc/embedded-codex-memory'
 import type { AgentSessionCloseObserver } from '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter-stop'
 import '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
 import { AgentSessionAcquisitionRootExitObservedError } from '../../../native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition-errors'
@@ -147,6 +148,7 @@ export class CodexStructuredSessionTeardown {
 
   private settled(sessionId: string, closed: boolean): boolean {
     if (closed) {
+      revokeCodexBrief(sessionId)
       this.deps.forgetNotificationRetries(sessionId)
       this.deps.forgetMcpSignIn?.(sessionId)
     }

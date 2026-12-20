@@ -237,6 +237,16 @@ function installWillQuitHandler(): void {
         const { teardownsFulfilled } = await finishQuitTeardown({
           teardowns: [
             ...coreTeardowns,
+            ...(process.platform === 'darwin' && !state.isServeMode
+              ? [
+                  {
+                    name: 'orca-voice',
+                    promise: import('../../ipc/voice-conductor').then(({ shutdownOrcaVoice }) =>
+                      shutdownOrcaVoice()
+                    )
+                  }
+                ]
+              : []),
             // Set by afterPushStopped above; quit observes the helper's exit.
             { name: 'menu-bar-helper', promise: waitForMacMenuBarRetirement() },
             {

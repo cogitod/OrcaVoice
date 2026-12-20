@@ -842,6 +842,11 @@ module.exports = {
       const voiceApp = join(resourcesDir, 'Orca Voice.app')
       if (existsSync(voiceApp)) {
         await signMacStandaloneHelper(
+          join(resourcesDir, 'orca-breathe.node'),
+          'Orca memory',
+          context.packager
+        )
+        await signMacStandaloneHelper(
           join(voiceApp, 'Contents', 'MacOS', 'OrcaVoice'),
           'OrcaVoice',
           context.packager
@@ -1016,7 +1021,11 @@ module.exports = {
         to: 'Orca Menu Bar.app'
       },
       ...(existsSync('native/voice-macos/.build/Orca Voice.app')
-        ? [{ from: 'native/voice-macos/.build/Orca Voice.app', to: 'Orca Voice.app' }]
+        ? [
+            { from: 'native/voice-macos/.build/Orca Voice.app', to: 'Orca Voice.app' },
+            { from: 'native/voice-macos/.build/orca-breathe.node', to: 'orca-breathe.node' },
+            { from: 'native/voice-macos/.build/orca-breathe.cjs', to: 'orca-breathe.cjs' }
+          ]
         : []),
       featureWallResources
     ],

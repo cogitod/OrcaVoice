@@ -2366,6 +2366,7 @@ extension Voice {
     case .chat(let route, _): subject = route.label
     case .peer(let peer, _): subject = peer.scope
     case .control(let request): subject = request.name
+    case .note(let scope, _): subject = scope
     case .alias(_, let term): subject = term
     }
     let action = VoiceAction(target: target, folder: desk.book.folder)
@@ -2389,6 +2390,7 @@ extension Voice {
     case .peer: showOperation("Sending via BreatheMCP")
     case .chat: showOperation("Sending via Orca")
     case .control: showOperation("Updating Orca")
+    case .note: showOperation("Saving project decision")
     case .alias: showOperation("Updating vocabulary")
     }
     monitorDispatch()
@@ -2407,8 +2409,23 @@ extension Voice {
   private func directRequest(_ words: String, _ command: String, _ desk: Desk) -> Bool {
     let folder = desk.book.folder
     let ticket = turn
-    let scope = folder.isEmpty ? "" : URL(fileURLWithPath: folder).lastPathComponent
+    let scope = CodexProjects.reportScope(folder)
     let clean = command.replacingOccurrences(of: #"^(?:hey )?orca[ ,]+"#, with: "", options: .regularExpression)
+    if clean.hasPrefix("remember for codex ") {
+      guard let connectedScope = CodexProjects.scope(folder) else {
+        nextTurn("Connect this folder in Memory settings first.", desk)
+        return true
+      }
+      let text = words.replacingOccurrences(
+        of: #"(?i)^\s*(?:(?:hey )?orca[ ,]+)?remember for codex[ ,]+"#, with: "", options: .regularExpression
+      ).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard text != words, !text.isEmpty, text.count <= 400, !OwnerAction.protected(text) else {
+        nextTurn("Use a short project decision without sensitive details.", desk)
+        return true
+      }
+      proposeAction(.note(connectedScope, text), desk)
+      return true
+    }
     if clean.hasPrefix("remember alias ") || clean.hasPrefix("forget alias ") {
       let remove = clean.hasPrefix("forget alias ")
       let text = String(clean.dropFirst((remove ? "forget alias " : "remember alias ").count))
@@ -2431,7 +2448,8 @@ extension Voice {
       }
       return true
     }
-    if ["project decisions","recent decisions","what did we decide","project tasks","project evidence"].contains(clean) {
+    if ["project decisions","recent decisions","what did we decide","project tasks","project evidence",
+      "codex memory","project memory","codex handoff"].contains(clean) {
       guard let breathe, !scope.isEmpty else {
         nextTurn("Select a project and connect Breathe first.", desk)
         return true
@@ -2507,7 +2525,7 @@ extension Voice {
       nextTurn("Name one Breathe agent number or Orca bot or chat, then say saying and the message.", desk)
       return true
     }
-    if ["confirm change","confirm message"].contains(clean) {
+    if ["confirm change","confirm message","confirm memory"].contains(clean) {
       nextTurn("There's no current request.", desk)
       return true
     }

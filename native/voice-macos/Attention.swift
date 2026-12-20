@@ -291,7 +291,7 @@ final class Attention: ObservableObject {
   func refreshActivity(force: Bool = false) {
     guard let desk, let voice else { return }
     let folder = desk.book.folder
-    let selected = folder.isEmpty ? "" : URL(fileURLWithPath: folder).lastPathComponent
+    let selected = CodexProjects.reportScope(folder)
     activity.update(scope: voice.activityScope ?? selected, active: voice.conversation, force: force)
   }
 
