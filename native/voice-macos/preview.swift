@@ -64,7 +64,7 @@ import SwiftUI
       VoicePanel(desk: desk, voice: voice, attention: attention)
       HStack(alignment: .top, spacing: 20) {
         VoicePanel(desk: desk, voice: live, attention: attention, activityOpen: true)
-        VoicePanel(desk: desk, voice: reviewing, attention: attention)
+        VoicePanel(desk: desk, voice: reviewing, attention: attention, historyOpen: true)
       }
     }.padding(30).background(Color(white: 0.85))
     let host = NSHostingView(rootView: content)

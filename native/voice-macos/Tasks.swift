@@ -122,6 +122,12 @@ struct Journal: Codable {
   }
 }
 
+struct VoiceInteraction: Identifiable {
+  let id = UUID()
+  let date = Date()
+  let role, text, target: String
+}
+
 final class Desk: ObservableObject {
   @Published var book = Journal() { didSet { save() } }
   @Published var warning = ""
@@ -148,8 +154,15 @@ final class Desk: ObservableObject {
     }
   }
   var archive: URL { file.deletingLastPathComponent().appendingPathComponent("conversation.jsonl") }
-  var sessionID = UUID()
+  @Published private(set) var interactions = [VoiceInteraction]()
+  @Published private(set) var archiveRevision = 0
+  var sessionID = UUID() { didSet { interactions.removeAll() } }
+  func showInteraction(_ role: String, _ text: String, target: String?) {
+    guard !text.isEmpty else { return }
+    interactions.append(VoiceInteraction(role: role, text: text, target: target ?? ""))
+  }
   func pruneArchive(delete: Bool = false, session: UUID? = nil) {
+    if delete || session == sessionID { interactions.removeAll() }
     let days = UserDefaults.standard.integer(forKey: "voiceRetention")
     guard delete || days > 0 || session != nil, FileManager.default.fileExists(atPath: archive.path)
     else { return }
@@ -172,12 +185,14 @@ final class Desk: ObservableObject {
       }
       if retained != data {
         try retained.write(to: archive, options: .atomic)
+        archiveRevision += 1
         try FileManager.default.setAttributes(
           [.posixPermissions: 0o600], ofItemAtPath: archive.path)
       }
     } catch { warning = "Unable to update transcript archive." }
   }
   @discardableResult func record(_ role: String, _ text: String, target: String?) -> Bool {
+    if role != "authorized" { showInteraction(role, text, target: target) }
     if role != "authorized"
       && (UserDefaults.standard.object(forKey: "voiceArchive") as? Bool) == false
     {
@@ -199,6 +214,8 @@ final class Desk: ObservableObject {
         try handle.seekToEnd()
         try handle.write(contentsOf: line)
       }
+      if role == "authorized" { showInteraction(role, text, target: target) }
+      archiveRevision += 1
       return true
     } catch {
       warning = "Could not save conversation. Stopped."

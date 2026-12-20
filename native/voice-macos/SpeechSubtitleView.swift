@@ -579,6 +579,7 @@ struct VoicePanel: View {
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
   @State var activityOpen = false
+  @State var historyOpen = false
   @AppStorage("voiceShowActivity") private var showActivity = true
   @State private var confirmShare = false
   @State private var settings = false
@@ -666,6 +667,15 @@ struct VoicePanel: View {
               ? "Start continuous conversation. GPT Luna receives transcripts and uses quota."
               : "Start continuous listening with " + provider.rawValue)
       Button {
+        historyOpen.toggle()
+        if historyOpen { activityOpen = false }
+      } label: {
+        Image(systemName: historyOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+          .frame(width: 34, height: 32)
+      }.buttonStyle(.plain)
+        .help(historyOpen ? "Close conversation" : "Browse conversation and tasks")
+        .accessibilityLabel(historyOpen ? "Close conversation" : "Open conversation")
+      Button {
         settings = true
       } label: {
         Image(systemName: "slider.horizontal.3").padding(.trailing, 12)
@@ -707,15 +717,21 @@ struct VoicePanel: View {
           SpeechSubtitleActivity(attention: attention, activity: attention.activity,
             voice: voice, project: projectName, expanded: $activityOpen)
         }
+        if historyOpen {
+          SpeechSubtitleHistory(desk: desk, voice: voice, attention: attention)
+        }
         shareControl
-        if (transcript || (showActivity && voice.reviewed != nil)) && !caption.isEmpty {
+        if !historyOpen && (transcript || (showActivity && voice.reviewed != nil)) && !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 17).padding(.vertical, 13)
         }
       }
-      .frame(width: showActivity ? 360 : (transcript && !caption.isEmpty ? 350 : (active ? 196 : 148)))
+      .frame(width: historyOpen ? 460 : showActivity ? 360 : (transcript && !caption.isEmpty ? 350 : (active ? 230 : 182)))
+      .onChange(of: activityOpen) { _, open in
+        if open { historyOpen = false }
+      }
       .foregroundStyle(Theme.Colors.textPrimary)
       .background(Theme.Colors.surface)
       .clipShape(RoundedRectangle(cornerRadius: 24))

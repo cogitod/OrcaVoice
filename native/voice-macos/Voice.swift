@@ -548,6 +548,10 @@ final class Voice: NSObject, ObservableObject {
     turn = token
     operation = nil
     cue = spoken
+    let last = desk.interactions.last
+    if last?.role != "assistant" || Self.spokenReply(last?.text ?? "") != spoken {
+      desk.showInteraction("voice", spoken, target: target?.name)
+    }
     capturing = reviewed == nil && pending == nil
     let ask: Dialogue = dialogue ?? self.prompt
     ask(spoken) { [weak self] words in
@@ -2234,6 +2238,9 @@ extension Voice {
     activityScope = result.scope
     if dialogue == nil { attention?.refreshActivity() }
     session.lastReply = result.detail.isEmpty ? result.brief : result.detail
+    if !result.detail.isEmpty && result.detail != result.brief {
+      desk.showInteraction("detail", result.detail, target: result.entity)
+    }
     nextTurn(result.brief, desk)
   }
 
