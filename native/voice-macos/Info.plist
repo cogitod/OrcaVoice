@@ -3,7 +3,8 @@
 <key>CFBundleIdentifier</key><string>cv.cogito.orca.voice</string>
 <key>CFBundleExecutable</key><string>OrcaVoice</string>
 <key>CFBundleName</key><string>Orca Voice</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleIconFile</key><string>icon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>

@@ -140,7 +140,7 @@ struct BarButton: View {
 
   private var labelColor: Color {
     switch style {
-    case .primary: return Theme.Colors.leaf
+    case .primary: return Theme.Colors.background
     case .ghost: return Theme.Colors.textPrimary
     case .stop: return Color(hex: "#E8A020")
     }
@@ -148,7 +148,7 @@ struct BarButton: View {
 
   private var bgColor: Color {
     switch style {
-    case .primary: return Theme.Colors.leaf.opacity(hovering ? 0.20 : 0.12)
+    case .primary: return Theme.Colors.leaf.opacity(hovering ? 0.85 : 1)
     case .ghost: return hovering ? Theme.Colors.surface.opacity(0.08) : .clear
     case .stop: return Color(hex: "#E8A020").opacity(0.10)
     }
@@ -222,9 +222,9 @@ struct WindowDragHandle: NSViewRepresentable {
 }
 enum Theme {
   enum Colors {
-    static let leaf = Color(hex: "#5BAD6F"), background = Color(hex: "#101812"),
-      surface = Color(hex: "#18231D"), textPrimary = Color(hex: "#e8f0e8"),
-      cyan = Color(hex: "#00D4AA"), gold = Color(hex: "#E8A020")
+    static let leaf = Color(hex: "#f0f0f0"), background = Color(hex: "#0a0a0a"),
+      surface = Color(hex: "#171717"), textPrimary = Color(hex: "#f0f0f0"),
+      cyan = Color(hex: "#f0f0f0"), gold = Color(hex: "#E8A020")
     static let textSecondary = textPrimary.opacity(0.94), textTertiary = textPrimary.opacity(0.84),
       border = textPrimary.opacity(0.17)
   }

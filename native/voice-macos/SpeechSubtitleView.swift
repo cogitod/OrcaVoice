@@ -43,7 +43,10 @@ struct SpeechSubtitleView: View {
     voice.listening ? .listening : waiting ? .blocked : current != nil ? .processing : .idle
   }
   var state: String {
-    voice.listening
+    if voice.reviewed != nil { return "REVIEW" }
+    if voice.thinking { return "THINKING" }
+    if voice.waitingForChat { return "WAITING" }
+    return voice.listening
       ? "LISTENING"
       : voice.conversation && current == nil
         ? "SPEAKING" : waiting ? "NEEDS INPUT" : current != nil ? "WORKING" : "READY"
@@ -63,40 +66,46 @@ struct SpeechSubtitleView: View {
       if expanded {
         VStack(spacing: 0) {
           header
-          HStack(alignment: .top, spacing: 12) {
-            Color.clear.frame(width: 36, height: 36)
-            VStack(alignment: .leading, spacing: 5) {
-              ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                  Text(voice.listening ? "Listening…" : "Click the orb to speak, or type here")
+          if voice.conversation {
+            conversationBody
+          } else {
+            HStack(alignment: .top, spacing: 12) {
+
+              VStack(alignment: .leading, spacing: 5) {
+                ZStack(alignment: .topLeading) {
+                  if text.isEmpty {
+                    Text(
+                      voice.listening ? "Listening…" : "Dictate with the Orca mark or start Voice"
+                    )
                     .font(.system(size: 15)).foregroundStyle(Theme.Colors.textPrimary.opacity(0.5))
                     .padding(.top, 6).allowsHitTesting(false)
+                  }
+                  SpeechSubtitleReviewTextView(
+                    text: Binding(
+                      get: { text },
+                      set: {
+                        desk.book.draft = $0
+                        saveLater()
+                      }), isFocused: $focused, selectedRange: $selection, height: editorHeight,
+                    onUserIntent: {
+                      if voice.conversation {
+                        voice.stopConversation()
+                      } else if voice.listening && attention.answering == nil {
+                        voice.end()
+                      }
+                    }, onMeasuredHeight: { measured = $0 }
+                  )
+                  .frame(height: editorHeight).accessibilityLabel("Transcript, editable")
                 }
-                SpeechSubtitleReviewTextView(
-                  text: Binding(
-                    get: { text },
-                    set: {
-                      desk.book.draft = $0
-                      saveLater()
-                    }), isFocused: $focused, selectedRange: $selection, height: editorHeight,
-                  onUserIntent: {
-                    if voice.conversation {
-                      voice.stopConversation()
-                    } else if voice.listening && attention.answering == nil {
-                      voice.end()
-                    }
-                  }, onMeasuredHeight: { measured = $0 }
-                )
-                .frame(height: editorHeight).accessibilityLabel("Transcript, editable")
-              }
-              tray
-              if contextOpen { memoryTray }
-              if recent { history }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(.leading, 16).padding(.trailing, 14).padding(.vertical, 10)
-          if footer { panelFooter }
+                tray
+                if contextOpen { memoryTray }
+                if recent { history }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.leading, 16).padding(.trailing, 14).padding(.vertical, 10)
+            if footer { panelFooter }
+          }
         }
-        .frame(width: 620)
+        .frame(width: 520)
         .background(
           LinearGradient(
             colors: [Theme.Colors.textSecondary.opacity(0.08), .clear], startPoint: .top,
@@ -106,7 +115,7 @@ struct SpeechSubtitleView: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
           RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(
-            voice.listening ? Theme.Colors.gold.opacity(0.28) : Theme.Colors.leaf.opacity(0.18))
+            waiting ? Theme.Colors.gold.opacity(0.55) : Color.white.opacity(0.18))
         )
         .overlay(alignment: .top) {
           ZStack {
@@ -116,20 +125,23 @@ struct SpeechSubtitleView: View {
         }
         .transition(.opacity)
       } else {
-        Color.clear.frame(width: 44, height: 44)
+        Theme.Colors.background.frame(width: 96, height: 44).clipShape(Capsule())
       }
     }
     .overlay(alignment: .topLeading) {
-      Button(action: orbTap) { VoiceOrb(mode: mode, size: 36).contentShape(Circle()) }
-        .buttonStyle(PressScaleStyle()).frame(width: 44, height: 44).opacity(
-          expanded || waiting ? 1 : 0.72
-        )
-        .offset(x: expanded ? 12 : 0, y: expanded ? 38 : 0)
-        .accessibilityLabel(
-          voice.listening
-            ? "Stop recording" : text.isEmpty ? "Talk" : "Search recent project memory"
-        )
-        .contextMenu { options }
+      Button(action: orbTap) {
+        HStack(spacing: 5) {
+          VoiceOrb(mode: mode, size: 36)
+          if !expanded { VoiceWave(active: false).frame(width: 40, height: 28) }
+        }.frame(width: expanded ? 44 : 96, height: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(PressScaleStyle())
+      .offset(x: expanded ? 8 : 0, y: 0)
+      .accessibilityLabel(
+        voice.listening
+          ? "Stop recording" : text.isEmpty ? "Talk" : "Search recent project memory"
+      )
+      .contextMenu { options }
     }
     .fixedSize().foregroundStyle(Theme.Colors.textPrimary).preferredColorScheme(.dark)
     .background(
@@ -187,7 +199,11 @@ struct SpeechSubtitleView: View {
       }
     } message: {
       Text(
-        "Each pause sends what you say and recent project context to Codex in read-only mode. Replies play aloud and the microphone reopens. Anyone nearby can speak. Say ‘end voice’ to stop."
+        (voice.continuous ? "The microphone reopens during idle pauses. " : "")
+          + (voice.mode == .hosted
+            ? "ChatGPT Luna uses your quota. Draft, memory and local task reports go to ChatGPT. "
+            : voice.mode.rawValue + ". ")
+          + "Pauses save thoughts locally. Say Orca review, then Orca send. Chats use their own permissions. Replies play aloud and the microphone reopens. Anyone nearby can speak or approve. Say end voice to stop."
       )
     }
     .alert("Allow local changes?", isPresented: $confirm) {
@@ -199,6 +215,63 @@ struct SpeechSubtitleView: View {
       )
     }
   }
+  var conversationBody: some View {
+    let fragments = VoiceBrief.lines(desk.book.draft)
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Label(
+          voice.target?.name
+            ?? (desk.book.folder.isEmpty
+              ? "Say “Orca bots”"
+              : "Codex · " + URL(fileURLWithPath: desk.book.folder).lastPathComponent),
+          systemImage: "bubble.left"
+        )
+        .lineLimit(1)
+        Spacer()
+        Text("\(fragments.count) thoughts").monospacedDigit()
+      }.foregroundStyle(.secondary)
+      if voice.mode != .capture { Text(voice.mode.rawValue).font(.caption) }
+      VoiceWave(active: voice.listening).frame(height: 46).opacity(voice.waitingForChat ? 0.25 : 1)
+      if let agent = attention.agents.first {
+        Label(agent.label + " needs you in Orca", systemImage: "bell.fill")
+          .foregroundStyle(Theme.Colors.gold).lineLimit(2)
+      }
+      if voice.reviewed != nil {
+        ScrollView {
+          Text(voice.compiled).frame(maxWidth: .infinity, alignment: .leading).textSelection(
+            .enabled)
+        }.frame(height: 102).id(voice.compiled)
+      } else if !voice.cue.isEmpty {
+        ScrollView {
+          Text(voice.cue).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+        }
+        .frame(height: 64).id(voice.cue)
+      }
+      if voice.reviewed == nil {
+        ForEach(fragments.indices.suffix(4), id: \.self) { i in
+          HStack {
+            Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary)
+            Text(fragments[i]).lineLimit(2)
+            Spacer()
+          }.padding(9).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        }
+      }
+      if !voice.partial.isEmpty { Text(voice.partial).italic().lineLimit(3) }
+      if !desk.warning.isEmpty { Text(desk.warning).foregroundStyle(.orange) }
+      Divider()
+      if voice.thinking {
+        Label("Keep talking or say “stop”", systemImage: "mic")
+      } else if voice.waitingForChat {
+        Label("Listening resumes after an update or five minutes", systemImage: "mic.slash")
+      } else if voice.reviewed != nil {
+        Label("Say “Orca send” or keep dictating", systemImage: "mic")
+      } else if current == nil && blocked == nil {
+        Label("Say “Orca review”  ·  “Orca undo”  ·  “Orca bots”", systemImage: "mic")
+          .foregroundStyle(Theme.Colors.textSecondary)
+      }
+    }.padding(16)
+  }
+
   var targetMenu: some View {
     let running = attention.sessions.filter { $0.state == "working" }.count
     return Menu {
@@ -221,8 +294,11 @@ struct SpeechSubtitleView: View {
     HStack(spacing: 6) {
       ZStack(alignment: .leading) {
         WindowDragHandle()
-        StatePill(label: state, dot: tint, active: voice.listening || current != nil).padding(
-          .leading, 12
+        HStack {
+          Text("Orca Voice").font(.headline)
+          StatePill(label: state, dot: tint, active: voice.listening || current != nil)
+        }.padding(
+          .leading, 52
         ).allowsHitTesting(false)
       }.frame(maxWidth: .infinity)
       if !voice.conversation && !voice.listening && attention.answering == nil { targetMenu }
@@ -237,27 +313,33 @@ struct SpeechSubtitleView: View {
       } else if attention.answering != nil {
         BarButton("Cancel", style: .stop) { attention.cancel() }
       } else if voice.listening {
-        BarButton("Stop ↵", style: .stop) { voice.end() }
+        BarButton("Stop", style: .stop) { voice.end() }
       } else {
         if let current { BarButton("Stop", style: .stop) { desk.stop(current.id) } }
-        if current == nil && !waiting && desk.book.draft.isEmpty && !desk.book.folder.isEmpty {
-          Button {
-            startVoice = true
+        if current == nil && attention.answering == nil && !attention.sending {
+          Menu {
+            ForEach(ConversationMode.allCases, id: \.self) { choice in
+              Button(choice.rawValue) {
+                voice.mode = choice
+                startVoice = true
+              }
+            }
+            Divider()
+            Toggle("Keep listening during idle pauses", isOn: $voice.continuous)
           } label: {
-            Image(systemName: "waveform").frame(width: 30, height: 26)
-          }.buttonStyle(.plain).help("Start hands-free voice").accessibilityLabel(
-            "Start hands-free voice")
+            Label("Voice", systemImage: "waveform")
+          }.menuStyle(.borderlessButton).fixedSize().help("Choose a conversation model")
         }
         if desk.book.folder.isEmpty {
           BarButton("Project…") { choose() }
         } else {
           BarButton("Edit…") { confirm = true }.disabled(!canSend).opacity(canSend ? 1 : 0.5)
         }
-        BarButton("Ask ↵", style: .primary) { submit(false) }.disabled(!canSend).opacity(
+        BarButton("Ask", style: .primary) { submit(false) }.disabled(!canSend).opacity(
           canSend ? 1 : 0.5
         ).help("Send to Codex read-only")
       }
-    }.padding(.trailing, 14).frame(height: 32).overlay(alignment: .bottom) {
+    }.padding(.trailing, 14).frame(height: 44).overlay(alignment: .bottom) {
       Divider().opacity(0.4)
     }
   }
@@ -279,11 +361,11 @@ struct SpeechSubtitleView: View {
         .system(size: 11, weight: .medium, design: .monospaced)
       ).contentTransition(.numericText())
       Menu {
-        Text("Click the orb to talk or recall context")
+        Text("Click the Orca mark to talk or recall context")
         Text("⌘ D · Continue dictating")
         Text("Return · Stop recording or ask Codex")
         Text("Shift Return · New line")
-        Text("Escape · Park to orb")
+        Text("Escape · Collapse")
         Text("Tab · Recent history")
         Text("Option ← / → · Text versions")
       } label: {
@@ -324,7 +406,7 @@ struct SpeechSubtitleView: View {
     }
     if attention.unavailable { Text("Orca session list unavailable or incomplete") }
     Divider()
-    Button("Park orb") { park() }
+    Button("Collapse") { park() }
     Button("Quit Orca Voice") { NSApp.terminate(nil) }.disabled(current != nil)
   }
   @ViewBuilder var tray: some View {

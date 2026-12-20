@@ -51,7 +51,7 @@ struct SpeechSubtitleReviewTextView: NSViewRepresentable {
     textView.isAutomaticTextReplacementEnabled = false
     textView.isContinuousSpellCheckingEnabled = false
     textView.textColor = primaryTextColor
-    textView.insertionPointColor = NSColor(calibratedRed: 0.36, green: 0.68, blue: 0.44, alpha: 1)
+    textView.insertionPointColor = primaryTextColor
     return scrollView
   }
 
@@ -315,4 +315,4 @@ extension NSTextView {
 }
 
 private let primaryTextColor = NSColor(
-  calibratedRed: 232.0 / 255.0, green: 240.0 / 255.0, blue: 232.0 / 255.0, alpha: 1)
+  calibratedRed: 240.0 / 255.0, green: 240.0 / 255.0, blue: 240.0 / 255.0, alpha: 1)

@@ -8,14 +8,36 @@ import SwiftUI
     defer { try? FileManager.default.removeItem(at: root) }
     let desk = Desk(
       file: root.appendingPathComponent("journal"), binary: URL(fileURLWithPath: "/usr/bin/false"))
-    desk.book.folder = root.path
-    desk.book.draft = "Keep the hero section and simplify the rest of the page."
     let voice = Voice()
+    var respond: ((String) -> Void)?
+    let live = Voice { _, reply in respond = reply }
+    desk.book.folder = "/Projects/Store"
+    live.startConversation(desk)
+    for thought in ["Fix checkout", "Keep guest access", "Test on mobile"] { respond?(thought) }
+    for _ in 0..<5 { Meter.shared.push(0.93) }
+    live.listening = true
     let attention = Attention()
-    let content = VStack(alignment: .leading, spacing: 20) {
+    var reviewResponse: ((String) -> Void)?
+    let reviewing = Voice { _, callback in reviewResponse = callback }
+    reviewing.mode = .hosted
+    reviewing.conversationEngine.handler = { _, finish in
+      finish(
+        ConversationResult(
+          reply: "", summary: "Checkout",
+          intent:
+            "Fix mobile checkout\n\n• Preserve guest access.\n• Verify that a guest can place an order on mobile.",
+          clarification: ""))
+    }
+    reviewing.startConversation(desk)
+    reviewResponse?("Orca review")
+    reviewing.listening = true
+    let content = VStack(alignment: .center, spacing: 20) {
       SpeechSubtitleView(desk: desk, voice: voice, attention: attention)
-      SpeechSubtitleView(desk: desk, voice: voice, attention: attention, expanded: true)
-    }.padding(30).background(Color(red: 0.14, green: 0.19, blue: 0.175))
+      HStack(alignment: .top, spacing: 20) {
+        SpeechSubtitleView(desk: desk, voice: live, attention: attention, expanded: true)
+        SpeechSubtitleView(desk: desk, voice: reviewing, attention: attention, expanded: true)
+      }
+    }.padding(30).background(Color(white: 0.85))
     let host = NSHostingView(rootView: content)
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 680, height: 280), styleMask: .borderless,
@@ -47,6 +69,6 @@ import SwiftUI
     voice.listening = true
     RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     print("Measured widths", measured)
-    guard measured.first == 44, measured.last == 620 else { throw CocoaError(.coderInvalidValue) }
+    guard measured.first == 96, measured.last == 520 else { throw CocoaError(.coderInvalidValue) }
   }
 }

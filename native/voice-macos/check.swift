@@ -108,16 +108,159 @@ import Foundation
     voice.startConversation(desk)
     let before = desk.book.jobs.count
     respond?("Which files changed?")
+    respond?("Include tests")
+    respond?("Include tests")
+    respond?("Orca send")
+    precondition(
+      desk.book.jobs.count == before && desk.book.draft == "Which files changed?\nInclude tests")
+    respond?("Orca review")
+    respond?("Skip tests")
+    respond?("Orca send")
+    precondition(desk.book.jobs.count == before)
+    respond?("Orca undo")
+    respond?("Orca review")
+    precondition(
+      prompts.last!.contains(
+        "Goal\nWhich files changed?\nDetails in order (later corrections take priority)\n1. Include tests"
+      ))
+    let stale = respond
+    respond?("Orca send")
+    stale?("Orca send")
     let timeout = Date().addingTimeInterval(6)
-    while prompts.count < 2 && Date() < timeout {
+    while prompts.last != "Ready" && Date() < timeout {
       RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
-    precondition(prompts.count == 2 && prompts.last == "Ready" && voice.conversation)
+    precondition(prompts.last == "Ready" && voice.conversation)
     respond?("End voice.")
     precondition(
       !voice.conversation && desk.book.jobs.count == before + 1
         && desk.book.jobs.first?.edit == false)
     print("PASS: read-only conversation, spoken continuation and no send on stop")
+    let attention = Attention()
+    attention.sessions = [request.target]
+    voice.attention = attention
+    voice.startConversation(desk)
+    respond?("Orca bots")
+    respond?("Orca one")
+    respond?("Orca wait")
+    precondition(voice.waitingForChat)
+    let updated = AgentFeed.Agent(
+      paneKey: "home", state: "done", repo: nil, title: "Home", workspace: "Sample",
+      orcaSessionId: session, kind: "chat", hostId: "local", lastAssistantMessage: "Which branch?")
+    voice.observe(AgentFeed(ok: true, result: .init(agents: [updated], truncated: false)), desk) {
+      _ in
+    }
+    precondition(!voice.waitingForChat && prompts.last!.contains("Which branch?"))
+    respond?("New goal")
+    respond?("Orca review")
+    precondition(
+      voice.target?.id == request.target.id && prompts.last!.contains(request.target.name))
+    desk.book.draft = "Changed"
+    respond?("Orca send")
+    precondition(!attention.sending && desk.book.draft == "Changed")
+    respond?("End voice")
+    let missing = Desk(
+      file: root.appendingPathComponent("missing-state"),
+      binary: root.appendingPathComponent("missing-cli"))
+    missing.book.folder = root.path
+    voice.startConversation(missing)
+    respond?("Check status")
+    respond?("Orca review")
+    respond?("Orca send")
+    precondition(prompts.last == "Failed")
+    respond?("End voice")
+    var long = Journal(folder: "project")
+    for n in 0..<6 {
+      long.jobs.append(
+        Job(
+          folder: "project", request: "request \(n)", edit: false,
+          phase: .finished, answer: String(repeating: "x", count: 10000) + "end \(n)"))
+    }
+    long.draft = "now"
+    precondition(long.enqueue(edit: false))
+    let context = long.jobs[0].context
+    precondition(
+      context.count <= 8000 && context.contains("end 3") && !context.contains("request 4"))
+    print("PASS: stale review, bot selection, multi-turn assembly and bounded context")
+    let chatDesk = Desk(file: root.appendingPathComponent("chat-state"), binary: binary)
+    chatDesk.book.folder = root.path
+    chatDesk.finished = { job in _ = voice.continueConversation(job, chatDesk) }
+    voice.mode = .local
+    var calls = 0
+    voice.conversationEngine.handler = { request, complete in
+      calls += 1
+      precondition(request.prompt.count < 12000)
+      let brief = request.purpose == .compile ? "Use blue instead of red" : "Orca send"
+      complete(
+        ConversationResult(
+          reply: "Tell me more", summary: "Kept \(calls)", intent: brief, clarification: ""))
+    }
+    let log = root.appendingPathComponent("runs")
+    let baseline = try String(contentsOf: log, encoding: .utf8)
+    voice.startConversation(chatDesk)
+    for n in 1...100 {
+      respond?("Thought \(n) " + String(repeating: "a", count: 110))
+    }
+    let saved = Desk(file: root.appendingPathComponent("chat-state"), binary: binary)
+    precondition(saved.book.notes?[root.path]?.summary == "Kept 100")
+    precondition(
+      saved.book.draft.contains("Thought 1 ") && saved.book.draft.contains("Thought 100 "))
+    respond?("Actually use blue instead of red")
+    respond?("Orca complex")
+    respond?("Okay, execute everything we discussed.")
+    precondition(voice.reviewed != nil && chatDesk.book.jobs.isEmpty)
+    let beforeApproval = try String(contentsOf: log, encoding: .utf8)
+    precondition(beforeApproval == baseline)
+    respond?("Orca send")
+    let until = Date().addingTimeInterval(6)
+    while calls < 103 && Date() < until {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    let afterApproval = try String(contentsOf: log, encoding: .utf8)
+    precondition(
+      afterApproval.split(separator: "\n").count == baseline.split(separator: "\n").count + 1)
+    precondition(chatDesk.book.jobs.first?.request == "Use blue instead of red" && calls == 103)
+    precondition(chatDesk.book.jobs.first?.args.contains("model_reasoning_effort=\"high\"") == true)
+    let archive = try String(
+      contentsOf: root.appendingPathComponent("conversation.jsonl"), encoding: .utf8)
+    precondition(archive.contains("Thought 1 ") && archive.contains("Actually use blue"))
+    respond?("End voice")
+    print(
+      "PASS: 100 simulated turns, raw archive, persisted summary, one authorized execution and report"
+    )
+    var delayed: ConversationEngine.Completion?
+    voice.conversationEngine.handler = { _, callback in delayed = callback }
+    voice.startConversation(chatDesk)
+    respond?("Keep this thought")
+    precondition(voice.thinking)
+    voice.stopConversation()
+    delayed?(ConversationResult(reply: "late", summary: "late", intent: "Run", clarification: ""))
+    precondition(
+      !voice.conversation && voice.reviewed == nil && chatDesk.book.draft == "Keep this thought")
+    voice.conversationEngine.handler = { _, callback in callback(nil) }
+    voice.startConversation(chatDesk)
+    respond?("Orca review")
+    respond?("Orca send")
+    precondition(chatDesk.book.jobs.count == 1 && voice.reviewed == nil)
+    respond?("Stop")
+    precondition(!voice.conversation && chatDesk.book.draft == "Keep this thought")
+    print("PASS: late callback, unavailable model and stop cannot execute")
+    if CommandLine.arguments.contains("--hosted") {
+      let engine = ConversationEngine()
+      var done = false
+      engine.run(
+        .hosted,
+        ConversationRequest(
+          purpose: .compile, summary: "Make the sample square red.",
+          recent: "Correction, make the square blue instead.")
+      ) { answer in
+        print("Hosted synthetic brief:", answer?.intent ?? "Unavailable")
+        done = answer?.intent.lowercased().contains("blue") == true
+      }
+      let deadline = Date().addingTimeInterval(55)
+      while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+      if !done { throw CocoaError(.coderInvalidValue) }
+    }
     if CommandLine.arguments.contains("--live") {
       guard let feed = AgentFeed.read() else { fatalError("Cannot read Orca") }
       print("Orca live: \(feed.result.agents.count) sessions, \(feed.blocked.count) waiting")

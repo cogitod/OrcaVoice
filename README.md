@@ -1,8 +1,8 @@
 # OrcaVoice for macOS
 
-A floating voice interface for Codex and Orca. [Install from source and see the voice controls](native/voice-macos/README.md).
+Choose an Orca chat by voice, dictate short thoughts, review one structured prompt and hear replies aloud. [Install from source and see the voice controls](native/voice-macos/README.md).
 
-![Parked orb and editable transcript](native/voice-macos/preview.png)
+![Orca Voice compact control and listening panel](native/voice-macos/preview.png)
 
 ## Branches
 

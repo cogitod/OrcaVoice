@@ -72,7 +72,10 @@ extension Journal {
     let context =
       original.context + "\nOriginal request: " + original.request + "\nBlocked on: "
       + original.answer
-    jobs.insert(Job(folder: original.folder, request: request, edit: edit, context: context), at: 0)
+    jobs.insert(
+      Job(
+        folder: original.folder, request: request, edit: edit,
+        context: VoiceBrief.compact(context, 8000), effort: original.effort), at: 0)
     return true
   }
 }
@@ -136,12 +139,14 @@ struct DispatchReview: Identifiable {
   let target: AgentFeed.Agent
   let prompt: String
   let folder: String
+  var source: String? = nil
   func arguments(_ feed: AgentFeed) -> [String]? {
-    guard feed.ok, target.canMessage, let address = target.orcaSessionId, !prompt.isEmpty,
+    guard feed.ok, feed.result.truncated != true, target.canMessage,
+      let address = target.orcaSessionId, !prompt.isEmpty,
       !prompt.hasPrefix("-"),
       feed.result.agents.contains(where: {
         $0.canMessage && $0.id == target.id && $0.orcaSessionId == address
-          && $0.workspace == target.workspace && $0.title == target.title
+          && $0.repo == target.repo && $0.workspace == target.workspace && $0.title == target.title
       })
     else { return nil }
     return ["agent", "send", "--id", "orca_session_id:" + address, "--text", prompt]
@@ -161,9 +166,13 @@ final class Attention: ObservableObject {
   @Published var sessions: [AgentFeed.Agent] = []
   @Published var sending = false
   @Published var delivery = ""
-  func send(_ review: DispatchReview) {
-    guard !sending, let desk, desk.book.folder == review.folder, desk.book.draft == review.prompt
-    else { return }
+  func send(_ review: DispatchReview, completion: ((String) -> Void)? = nil) {
+    let raw = review.source ?? review.prompt
+    guard !sending, let desk, desk.book.folder == review.folder, desk.book.draft == raw
+    else {
+      completion?("Draft changed. Review again.")
+      return
+    }
     sending = true
     delivery = "Checking " + review.target.name
     DispatchQueue.global(qos: .userInitiated).async {
@@ -174,8 +183,9 @@ final class Attention: ObservableObject {
         self.sending = false
         if ok {
           self.delivery = "Accepted by " + review.target.name
-          if desk.book.drafts[review.folder] == review.prompt {
+          if desk.book.drafts[review.folder] == raw {
             desk.book.drafts[review.folder] = ""
+            desk.book.notes?[review.folder] = nil
           }
         } else {
           self.delivery =
@@ -183,6 +193,7 @@ final class Attention: ObservableObject {
             ? "Target unavailable or changed. Review before sending."
             : "Delivery uncertain. Check the chat before trying again."
         }
+        completion?(self.delivery)
       }
     }
   }
@@ -222,7 +233,7 @@ final class Attention: ObservableObject {
     challenge = nil
     answering = nil
 
-    voice?.cancelReply()
+    if voice?.conversation != true { voice?.cancelReply() }
   }
   func update() {
     guard let desk, let voice else { return }
@@ -234,6 +245,9 @@ final class Attention: ObservableObject {
           self.polling = false
           self.unavailable = feed == nil || feed?.result.truncated == true
           if let feed {
+            if !self.unavailable {
+              voice.observe(feed, desk) { self.announced.insert($0) }
+            }
             self.sessions = feed.result.agents
             self.agents = feed.blocked
             self.announced.formIntersection(Set(self.agents.map(\.id)))

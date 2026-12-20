@@ -29,71 +29,49 @@ struct VoiceOrb: View {
   let mode: Mode
   var size: CGFloat = 36
 
-  @State private var animate = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private static let mark: NSImage? = {
+    #if ORCA_PREVIEW
+      return NSImage(contentsOfFile: "../../resources/build/icon.png")
+    #else
+      return Bundle.main.image(forResource: "OrcaMark")
+    #endif
+  }()
 
   var body: some View {
-    if mode == .listening && !reduceMotion {
-      TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-        let level = CGFloat(Meter.shared.level)
-        orb(brightness: 0)
-          .scaleEffect(1 + 0.14 * level)
-          .overlay(
-            Circle()
-              .strokeBorder(
-                Color(hex: "#5BAD6F").opacity(0.15 + 0.45 * level),
-                lineWidth: 1 + 4 * level
-              )
-              .scaleEffect(1 + 0.30 * level)
-          )
-          .frame(width: size, height: size)
+    Group {
+      if let mark = Self.mark {
+        Image(nsImage: mark).resizable()
+      } else {
+        Image(systemName: "waveform")
       }
-    } else {
-      orb(brightness: mode == .processing && !reduceMotion && animate ? 0.12 : 0)
-        .frame(width: size, height: size)
-        .animation(loop, value: animate)
-        .onAppear { animate = (mode == .processing) }
-        .onChange(of: mode) { animate = (mode == .processing) }
-    }
+    }.frame(width: size, height: size)
+      .overlay(alignment: .topTrailing) {
+        if mode != .idle {
+          Circle().fill(mode == .blocked ? Color.orange : Color.white)
+            .frame(width: 7, height: 7)
+        }
+      }
   }
+}
 
-  private func orb(brightness: Double) -> some View {
-    Circle()
-      .fill(
-        RadialGradient(
-          gradient: Gradient(stops: [
-            .init(color: gradient.0, location: 0),
-            .init(color: gradient.1, location: 0.58),
-            .init(color: gradient.2, location: 1),
-          ]),
-          center: UnitPoint(x: 0.35, y: 0.32),
-          startRadius: 1,
-          endRadius: size * 0.62)
-      )
-      .overlay(Circle().strokeBorder(ring, lineWidth: 1))
-      .brightness(brightness)
-  }
-
-  /// HTML .orb.idle / .orb.listening / .orb.processing radial stops.
-  private var gradient: (Color, Color, Color) {
-    switch mode {
-    case .blocked: return (Color(hex: "#ffe3a4"), Color(hex: "#e6a249"), Color(hex: "#98531e"))
-    case .idle: return (Color(hex: "#3d7a50"), Color(hex: "#1a3d25"), Color(hex: "#0f2318"))
-    case .listening: return (Color(hex: "#7dd89a"), Color(hex: "#4BAF68"), Color(hex: "#2d7040"))
-    case .processing: return (Color(hex: "#b0e0c0"), Color(hex: "#6abf85"), Color(hex: "#3d7a50"))
-    }
-  }
-
-  private var ring: Color {
-    mode == .blocked
-      ? Color.orange
-      : mode == .idle ? Color(hex: "#2d5a3d").opacity(0.65) : Color(hex: "#5BAD6F").opacity(0.4)
-  }
-
-  private var loop: Animation? {
-    switch mode {
-    case .blocked, .idle, .listening: return nil  // listening is amplitude-driven above
-    case .processing: return .easeInOut(duration: 1.2).repeatForever(autoreverses: true)
-    }
+struct VoiceWave: View {
+  let active: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1 / 24, paused: reduced || !active)) { tick in
+      let t = active && !reduced ? tick.date.timeIntervalSinceReferenceDate * 5 : 0
+      let level = active && !reduced ? Meter.shared.level : 0.35
+      Canvas { context, size in
+        let count = Int(size.width / 6)
+        for i in 0..<count {
+          let x = Double(i)
+          let envelope = sin(.pi * x / Double(count))
+          let signal = abs(sin(x * 0.63 + t) * cos(x * 0.19 - t))
+          let h = 3 + (size.height - 3) * envelope * (0.22 + level * 0.78) * signal
+          let rect = CGRect(x: x * 6 + 1, y: (size.height - h) / 2, width: 3, height: h)
+          context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(.white))
+        }
+      }
+    }.accessibilityHidden(true)
   }
 }

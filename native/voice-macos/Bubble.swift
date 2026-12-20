@@ -129,7 +129,7 @@ final class App: NSObject, NSApplicationDelegate {
     let after = size.width > 100
     let delta: CGFloat = before == after ? 0 : (after ? 1 : -1)
     var rect = NSRect(
-      x: panel.frame.minX - 12 * delta, y: panel.frame.maxY + 38 * delta - size.height,
+      x: panel.frame.minX - 8 * delta, y: panel.frame.maxY - size.height,
       width: size.width, height: size.height)
     if let screen = panel.screen?.visibleFrame {
       rect.origin.x = max(screen.minX, min(screen.maxX - size.width, rect.minX))
@@ -158,7 +158,7 @@ final class App: NSObject, NSApplicationDelegate {
     panel.setContentSize(host.view.fittingSize)
     panel.center()
     if let area = NSScreen.main?.visibleFrame {
-      panel.setFrameTopLeftPoint(NSPoint(x: area.midX - 28, y: area.minY + 150))
+      panel.setFrameTopLeftPoint(NSPoint(x: area.midX - 48, y: area.minY + 150))
     }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     item.button?.image = NSImage(
@@ -181,6 +181,7 @@ final class App: NSObject, NSApplicationDelegate {
     editItem.submenu = edit
     menu.addItem(editItem)
     NSApp.mainMenu = menu
+    voice.attention = attention
     attention.start(desk, voice)
     if ProcessInfo.processInfo.environment["ORCA_BACKGROUND_LAUNCH"] != "1" {
       panel.orderFrontRegardless()
