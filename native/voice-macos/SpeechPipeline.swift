@@ -6,7 +6,10 @@ final class SpeechPipeline {
   struct Event: Decodable {
     let id: Int
     let kind, text: String
+    let silence, decode, detection: Int?
   }
+  private let onset = UserDefaults.standard.integer(forKey: "voiceOnset")
+  private let pause = UserDefaults.standard.integer(forKey: "voicePause")
   private let process = Process()
   private let input = Pipe()
   private let output = Pipe()
@@ -72,7 +75,9 @@ final class SpeechPipeline {
       defer { self.slots.signal() }
       guard
         var line = try? JSONSerialization.data(withJSONObject: [
-          "id": id, "rate": rate, "pcm": bytes.base64EncodedString(),
+          "id": id, "rate": rate, "onset": [2, 3, 5].contains(self.onset) ? self.onset : 3,
+          "pause": [500, 750, 1100].contains(self.pause) ? self.pause : 0,
+          "pcm": bytes.base64EncodedString(),
         ])
       else { return }
       line.append(10)

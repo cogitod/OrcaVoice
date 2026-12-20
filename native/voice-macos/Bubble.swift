@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import SwiftUI
 
@@ -114,6 +115,28 @@ final class App: NSObject, NSApplicationDelegate {
       } ?? "/opt/homebrew/bin/codex"))
   var panel: Panel!
   var item: NSStatusItem!
+  private var muteKey: EventHotKeyRef?
+  private var keyHandler: EventHandlerRef?
+  private func registerMute() {
+    var event = EventTypeSpec(
+      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    let target = GetApplicationEventTarget()
+    let installed = InstallEventHandler(
+      target,
+      { _, _, context in
+        guard let context else { return OSStatus(eventNotHandledErr) }
+        let owner = Unmanaged<App>.fromOpaque(context).takeUnretainedValue()
+        owner.voice.mute()
+        return noErr
+      }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &keyHandler)
+    let id = EventHotKeyID(signature: 0x4F52_4341, id: 1)
+    if installed != noErr
+      || RegisterEventHotKey(
+        UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), id, target, 0, &muteKey) != noErr
+    {
+      voice.notice = "Mute shortcut unavailable. Tap the bubble to mute."
+    }
+  }
 
   var status: AnyCancellable?
   static func main() {
@@ -160,6 +183,12 @@ final class App: NSObject, NSApplicationDelegate {
     if let area = NSScreen.main?.visibleFrame {
       panel.setFrameTopLeftPoint(NSPoint(x: area.midX - 102, y: area.minY + 150))
     }
+    if let point = UserDefaults.standard.string(forKey: "voicePosition").map(NSPointFromString),
+      NSScreen.screens.contains(where: { $0.visibleFrame.contains(point) })
+    {
+      panel.setFrameTopLeftPoint(point)
+      resize(panel.frame.size)
+    }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     item.button?.image = NSImage(
       systemSymbolName: "waveform.circle", accessibilityDescription: "Orca Voice")
@@ -181,13 +210,35 @@ final class App: NSObject, NSApplicationDelegate {
     editItem.submenu = edit
     menu.addItem(editItem)
     NSApp.mainMenu = menu
+    voice.session.setup(desk.archive.deletingLastPathComponent())
+    desk.pruneArchive()
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
     voice.attention = attention
     attention.start(desk, voice)
     if ProcessInfo.processInfo.environment["ORCA_BACKGROUND_LAUNCH"] != "1" {
+      registerMute()
       panel.orderFrontRegardless()
     }
   }
-  func applicationWillTerminate(_ notification: Notification) { voice.stopConversation() }
+  @objc private func sleeping() {
+    if voice.listening || voice.conversation {
+      voice.mute()
+      voice.notice = "Paused for sleep. Tap to resume."
+    }
+    voice.hush()
+  }
+  func applicationWillTerminate(_ notification: Notification) {
+    if let muteKey { UnregisterEventHotKey(muteKey) }
+    if let keyHandler { RemoveEventHandler(keyHandler) }
+    if panel.isVisible {
+      UserDefaults.standard.set(
+        NSStringFromPoint(NSPoint(x: panel.frame.minX, y: panel.frame.maxY)),
+        forKey: "voicePosition")
+    }
+    voice.stopConversation()
+    voice.hush()
+  }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
@@ -200,6 +251,7 @@ final class App: NSObject, NSApplicationDelegate {
   @objc func toggle() {
     if panel.isVisible {
       voice.stopConversation()
+      voice.hush()
       attention.cancel()
       voice.end()
       panel.orderOut(nil)

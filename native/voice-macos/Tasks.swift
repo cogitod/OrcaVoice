@@ -24,6 +24,7 @@ struct Job: Identifiable, Codable {
   var phase: Phase = .waiting
   var answer = ""
   var log: [String] = []
+  var tokens: Int?
   var effort: WorkEffort?
   var prompt: String {
     """
@@ -73,7 +74,19 @@ struct Journal: Codable {
   var drafts: [String: String] = [:]
   var jobs: [Job] = []
   var notes: [String: ConversationNote]?
-  private enum CodingKeys: String, CodingKey { case folder, drafts, jobs, notes }
+  var collecting: [String: Bool]?
+  var voiceTopics: [String: String]?
+  private enum CodingKeys: String, CodingKey {
+    case folder, drafts, jobs, notes, collecting, voiceTopics
+  }
+  mutating func resumeVoice(_ mode: ConversationMode) -> String {
+    if voiceTopics == nil { voiceTopics = [:] }
+    let key =
+      voiceTopics?[folder] ?? (voiceTopics?.isEmpty == true ? mode.rawValue : UUID().uuidString)
+    voiceTopics?[folder] = key
+    voiceBuffer = "orca-voice:" + key
+    return ConversationMode(rawValue: key).map(Breathe.scope) ?? "OrcaVoice-topic-" + key
+  }
   var voiceBuffer: String? = nil
   var buffer: String { voiceBuffer ?? folder }
   var draft: String {
@@ -134,12 +147,47 @@ final class Desk: ObservableObject {
       warning = "Cannot load local history. Original preserved. \(error.localizedDescription)"
     }
   }
+  var archive: URL { file.deletingLastPathComponent().appendingPathComponent("conversation.jsonl") }
+  var sessionID = UUID()
+  func pruneArchive(delete: Bool = false, session: UUID? = nil) {
+    let days = UserDefaults.standard.integer(forKey: "voiceRetention")
+    guard delete || days > 0 || session != nil, FileManager.default.fileExists(atPath: archive.path)
+    else { return }
+    let formatter = ISO8601DateFormatter()
+    let cutoff = Date().addingTimeInterval(-86400 * Double(max(0, days)))
+    do {
+      let data = try Data(contentsOf: archive)
+      var retained = Data()
+      for line in data.split(separator: 10) {
+        guard let row = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+          let time = row["time"] as? String, let date = formatter.date(from: time)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let matches = session != nil && row["conversation"] as? String == session?.uuidString
+        if row["role"] as? String == "authorized"
+          || !(delete || matches || (days > 0 && date < cutoff))
+        {
+          retained.append(contentsOf: line)
+          retained.append(10)
+        }
+      }
+      if retained != data {
+        try retained.write(to: archive, options: .atomic)
+        try FileManager.default.setAttributes(
+          [.posixPermissions: 0o600], ofItemAtPath: archive.path)
+      }
+    } catch { warning = "Unable to update transcript archive." }
+  }
   @discardableResult func record(_ role: String, _ text: String, target: String?) -> Bool {
-    let url = file.deletingLastPathComponent().appendingPathComponent("conversation.jsonl")
+    if role != "authorized"
+      && (UserDefaults.standard.object(forKey: "voiceArchive") as? Bool) == false
+    {
+      return true
+    }
+    let url = archive
     do {
       var line = try JSONSerialization.data(withJSONObject: [
         "time": ISO8601DateFormatter().string(from: Date()), "folder": book.folder,
-        "session": target ?? "", "role": role, "text": text,
+        "conversation": sessionID.uuidString, "session": target ?? "", "role": role, "text": text,
       ])
       line.append(10)
       if !FileManager.default.fileExists(atPath: url.path) {
@@ -224,6 +272,13 @@ final class Desk: ObservableObject {
       complete(job.id, error.localizedDescription)
       return
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 900) { [weak self, weak p] in
+      guard let self, let p, self.process === p, p.isRunning,
+        let index = self.book.jobs.firstIndex(where: { $0.id == job.id && $0.phase == .running })
+      else { return }
+      self.book.jobs[index].log.append("15 minute execution limit reached")
+      p.terminate()
+    }
     DispatchQueue.global().async {
       DispatchQueue.global().async {
         try? input.fileHandleForWriting.write(contentsOf: Data(job.prompt.utf8))
@@ -255,6 +310,11 @@ final class Desk: ObservableObject {
       let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let type = row["type"] as? String
     else { return }
+    if type == "turn.completed", let usage = row["usage"] as? [String: Any],
+      let input = usage["input_tokens"] as? Int, let output = usage["output_tokens"] as? Int
+    {
+      book.jobs[i].tokens = input + output
+    }
     let item = row["item"] as? [String: Any] ?? [:]
     let kind = item["type"] as? String ?? ""
     if type == "item.completed", kind == "agent_message", let answer = item["text"] as? String {

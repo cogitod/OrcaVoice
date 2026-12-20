@@ -40,8 +40,8 @@ let id = -1,
   open = false,
   stream = null,
   last = ''
-function emit(kind, text = '') {
-  process.stdout.write(`${JSON.stringify({ id, kind, text })}\n`)
+function emit(kind, text = '', timing = {}) {
+  process.stdout.write(`${JSON.stringify({ id, kind, text, ...timing })}\n`)
 }
 function reset() {
   stream?.reset()
@@ -51,7 +51,7 @@ function reset() {
   open = false
   last = ''
 }
-emit('ready', live ? 'streaming' : 'pause')
+emit('ready', file.split('/').at(-2) + (live ? ' · streaming' : ' · pause'))
 for await (const line of createInterface({ input: process.stdin })) {
   const input = JSON.parse(line)
   if (input.id !== id) {
@@ -79,7 +79,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
     }
   }
-  if (!open && voiced < 3) {
+  const frameMs = vadModel.vadInfo.frameSamples / 16
+  if (!open && voiced < (input.onset ?? 3)) {
     while (length > 6400 && frames.length > 1) {
       length -= frames.shift().length
     }
@@ -87,7 +88,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (!open) {
     open = true
-    emit('onset')
+    emit('onset', '', { detection: Math.round(voiced * frameMs) })
     if (live) {
       stream = await session.stream({ timestamps: 'none' })
     }
@@ -103,9 +104,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit('partial', text)
     }
   }
-  if (quiet * vadModel.vadInfo.frameSamples < 12000 && length < 320000) {
+  const trailing = /\b(and|but|or|because|actually|so|then|the|to)$/i.test(last)
+  const pause = input.pause || (trailing || length > 96000 ? 850 : 550)
+  if (quiet * frameMs < pause && length < 320000) {
     continue
   }
+  const started = performance.now()
   let text
   if (stream) {
     await stream.finalize()
@@ -119,7 +123,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     text = (await session.run(audio, { timestamps: 'none' })).text.trim()
   }
-  emit('final', text)
+  emit('final', text, {
+    silence: Math.round(quiet * frameMs),
+    decode: Math.round(performance.now() - started)
+  })
   reset()
 }
 reset()

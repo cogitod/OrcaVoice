@@ -15,7 +15,13 @@ final class Breathe {
   init(call: Call? = nil) { self.call = call ?? Transport().call }
 
   static func scope(_ mode: ConversationMode) -> String {
-    mode == .local ? "OrcaVoice-talk-local" : "OrcaVoice-talk-hosted"
+    switch mode {
+    case .hybrid: return "OrcaVoice-talk-hybrid"
+    case .local: return "OrcaVoice-talk-local"
+    case .hosted: return "OrcaVoice-talk-hosted"
+    case .capture: return "OrcaVoice-talk-capture"
+    case .apple: return "OrcaVoice-talk-apple"
+    }
   }
 
   func resume(_ scope: String) throws -> (State, Int) {

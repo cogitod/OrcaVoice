@@ -2,7 +2,155 @@ import AVFoundation
 import Foundation
 
 @main struct Check {
+  static func latency(_ folder: URL) throws {
+    guard let pipe = SpeechPipeline(resources: folder), ConversationMode.appleAvailable else {
+      print("Local speech or Apple unavailable")
+      return
+    }
+    defer { pipe.stop() }
+    let chat = ConversationEngine()
+    let tts = NativeSpeech()
+    tts.outputVolume = 0
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    let session = VoiceSession()
+    session.begin()
+    let clips = try FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: nil
+    )
+    .filter { $0.pathExtension == "raw" }.sorted { $0.path < $1.path }
+    var ready = false
+    var summary = ""
+    pipe.receive = { if $0.kind == "ready" { ready = true } }
+    let deadline = Date().addingTimeInterval(20)
+    while !ready && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    guard ready else { throw CocoaError(.fileReadUnknown) }
+    for (index, url) in clips.enumerated() {
+      let data = try Data(contentsOf: url)
+      let pcm = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+      let end = Double(pcm.lastIndex { abs($0) > 0.01 } ?? 0) / 16000
+      var done = false
+      var heard = ""
+      var final = 0
+      var model = 0
+      let start = ProcessInfo.processInfo.systemUptime
+      func sinceEnd() -> Int { Int((ProcessInfo.processInfo.systemUptime - start - end) * 1000) }
+      tts.event = { mark in
+        if mark == "playback" {
+          session.samples.append(sinceEnd())
+          print(heard, "STT", final, "Apple", model - final, "playback", sinceEnd(), "ms")
+          done = true
+        }
+      }
+      pipe.receive = { event in
+        guard event.id == index, event.kind == "final", heard.isEmpty else { return }
+        heard = event.text
+        final = sinceEnd()
+        chat.run(
+          .apple,
+          ConversationRequest(
+            purpose: .brainstorm, summary: summary, recent: heard, conducting: true)
+        ) { response in
+          guard let response else {
+            done = true
+            return
+          }
+          summary = response.summary
+          model = sinceEnd()
+          let prefs = SpeechSettings(language: "en-US")
+          tts.speak(prefs.utterance(response.reply), settings: prefs) { _ in done = true }
+        }
+      }
+      for i in stride(from: 0, to: pcm.count, by: 512) {
+        let count = min(512, pcm.count - i)
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
+        buf.frameLength = buf.frameCapacity
+        pcm.withUnsafeBufferPointer {
+          buf.floatChannelData![0].update(from: $0.baseAddress! + i, count: count)
+        }
+        let delay = Double(i + count) / 16000 - (ProcessInfo.processInfo.systemUptime - start)
+        if delay > 0 { RunLoop.main.run(until: Date().addingTimeInterval(delay)) }
+        if !heard.isEmpty { break }
+        pipe.push(buf, id: index)
+      }
+      while !done && sinceEnd() < 15000 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+      chat.cancel()
+      tts.stop()
+    }
+    print(session.latency, "of", clips.count, "synthetic clips, output muted")
+  }
   static func main() throws {
+    if let i = CommandLine.arguments.firstIndex(of: "--latency") {
+      try latency(URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+      return
+    }
+    if CommandLine.arguments.contains("--final-trial") {
+      let engine = ConversationEngine()
+      let source =
+        "Ask Store to change checkout to blue. Actually make it green instead. Keep guest checkout. Do not deploy."
+      let request = ConversationRequest(
+        purpose: .compile, summary: "", recent: source, conducting: true, finalReview: true)
+      var done = false
+      engine.usage = { print("Luna tokens", $0) }
+      engine.converse(.apple, request) { result in
+        print(
+          "Synthetic review", result?.action ?? "unavailable", result?.recipients ?? [],
+          result?.intent ?? "")
+        done = true
+      }
+      while !done { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+      return
+    }
+    if CommandLine.arguments.contains("--native-trial") {
+      signal(SIGPIPE, SIG_IGN)
+      let engine = NativeSpeech()
+      engine.outputVolume = CommandLine.arguments.contains("--audible") ? 1 : 0
+      let catalog = NativeVoice.discover()
+      print("Catalog", catalog.count)
+      let voices = catalog.filter {
+        $0.language == "en-US" && $0.backend == "AVSpeech" && $0.name == "Samantha"
+          || $0.backend == "say" && ($0.name.hasPrefix("Tara") || $0.name.hasPrefix("Aman"))
+      }
+      func run(_ id: String, check: Bool) -> Bool {
+        var result: Bool?
+        let prefs = SpeechSettings(identifier: id, language: "en-US")
+        engine.speak(
+          prefs.utterance("Good morning. Would you like to continue where we left off?"),
+          settings: prefs, check: check
+        ) { result = $0 }
+        let deadline = Date().addingTimeInterval(20)
+        while result == nil && deadline > Date() {
+          RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        print(id, engine.status, engine.results[id] ?? "")
+        return result == true
+      }
+      for voice in voices { precondition(run(voice.id, check: true)) }
+      precondition(!run("say:MissingXYZ", check: true))
+      precondition(run("say:MissingXYZ", check: false) && engine.status.contains("Fallback"))
+      return
+    }
+    if CommandLine.arguments.contains("--compare-models") {
+      guard ConversationEngine.subscriptionCLI() != nil else {
+        print("ChatGPT sign-in unavailable")
+        return
+      }
+      for mode in [ConversationMode.apple, .hosted, .hybrid] {
+        let trial = ModelTrial()
+        trial.run(mode)
+        while trial.running != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        print(mode.rawValue, trial.reports[mode] ?? "No result")
+        fflush(stdout)
+      }
+      return
+    }
+    if CommandLine.arguments.contains("--apple-trial") {
+      print(ConversationMode.appleStatus)
+      let trial = ModelTrial()
+      trial.run(.apple, rounds: 3)
+      while trial.running != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+      print(trial.reports[.apple] ?? "No result")
+      return
+    }
     if DesktopRuntime.enabled {
       let done = DispatchSemaphore(value: 0)
       DispatchQueue.global().async {
@@ -47,7 +195,7 @@ import Foundation
     echo "$@" >> runs
     cat >> prompts
     echo '{"type":"item.completed","item":{"type":"agent_message","text":"Ready"}}'
-    echo '{"type":"turn.completed"}'
+    echo '{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":9}}'
     """.write(to: binary, atomically: true, encoding: .utf8)
     try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
     let desk = Desk(file: file, binary: binary)
@@ -137,6 +285,7 @@ import Foundation
       prompts.append(line)
       respond = reply
     }
+    voice.allowFinalReview = { true }
     desk.finished = { job in _ = voice.continueConversation(job, desk) }
     desk.book.draft = ""
     voice.startConversation(desk)
@@ -216,6 +365,101 @@ import Foundation
     precondition(
       context.count <= 8000 && context.contains("end 3") && !context.contains("request 4"))
     print("PASS: stale review, bot selection, multi-turn assembly and bounded context")
+    var topics = Journal(folder: "Alpha")
+    let scopeA = topics.resumeVoice(.apple)
+    topics.draft = "Sunday, not Friday"
+    topics.voiceBuffer = nil
+    topics = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(topics))
+    precondition(topics.resumeVoice(.hybrid) == scopeA && topics.draft == "Sunday, not Friday")
+    topics.folder = "Beta"
+    precondition(topics.resumeVoice(.hosted) != scopeA && topics.draft.isEmpty)
+    let local = ConversationRequest(purpose: .brainstorm, summary: "", recent: "How are you?")
+    precondition(local.route(.hybrid).0 == .apple && local.route(.capture).0 == .capture)
+    let complex = ConversationRequest(
+      purpose: .brainstorm, summary: "", recent: "Brainstorm alternatives")
+    precondition(complex.route(.hybrid).0 == .apple && complex.route(.apple).0 == .apple)
+    let depth = ConversationRequest(
+      purpose: .brainstorm, summary: "", recent: "Compare options in depth")
+    precondition(depth.route(.hybrid).0 == .apple && depth.route(.hybrid, remaining: 0).0 == .apple)
+    precondition(depth.route(.apple).0 == .apple)
+    let mention = ConversationRequest(
+      purpose: .brainstorm, summary: "",
+      recent: "What if I say ask my team to compare options in depth?")
+    precondition(mention.route(.hybrid).0 == .apple)
+    let compile = ConversationRequest(purpose: .compile, summary: "", recent: "Plan")
+    precondition(
+      compile.route(.hybrid, remaining: 0).0 == .apple && compile.route(.hybrid).0 == .hosted)
+    let gated = ConversationRequest(
+      purpose: .compile, summary: "", recent: "Ask Store", conducting: true, finalReview: true)
+    precondition(
+      gated.route(.apple).0 == .hosted && gated.route(.apple, remaining: 0).0 == .capture)
+    precondition(!Voice.stopCommand("“Stop”"))
+    let blocked = ConversationEngine()
+    blocked.resetAllowance(0)
+    blocked.handler = { _, _ in preconditionFailure("Exceeded cloud limit") }
+    var refused = false
+    blocked.converse(.hybrid, gated) { refused = $0 == nil }
+    precondition(refused)
+    let handsFree = Desk(file: root.appendingPathComponent("hands-free"), binary: binary)
+    handsFree.book.folder = root.path
+    handsFree.finished = { job in _ = voice.continueConversation(job, handsFree) }
+    voice.conducting = true
+    voice.mode = .hosted
+    var compilations = 0
+    voice.conversationEngine.handler = { request, finish in
+      precondition(request.purpose != .brainstorm)
+      if request.purpose == .compile {
+        precondition(
+          request.recent.contains("Note 1\n") && request.recent.contains("Revised ending")
+            && !request.recent.contains("Note 100"))
+        compilations += 1
+      }
+      finish(
+        ConversationResult(
+          reply: "Ready", summary: "Notes", intent: "Inspect notes", clarification: ""))
+    }
+    voice.startConversation(handsFree)
+    precondition(SpokenControl.listen("If I say just listen, what happens?") == nil)
+    precondition(SpokenControl.listen("She said, “just listen.”") == nil)
+    precondition(SpokenControl.listen("We should just listen to the interview.") == nil)
+    precondition(SpokenControl.listen("Please don’t respond yet.") == "")
+    precondition(SpokenControl.listen("Let me finish.") == "")
+    respond?(
+      "I have several things I want to discuss. Just listen for now, and I'll tell you when I'm finished."
+    )
+    precondition(voice.collecting && handsFree.book.draft.contains("several things"))
+    respond?("List projects")
+    precondition(handsFree.book.draft.contains("List projects"))
+    respond?("Just listen")
+    for index in 1...100 { respond?("Note \(index)") }
+    respond?("Pause")
+    voice.startConversation(handsFree)
+    precondition(voice.collecting)
+    respond?("Correction replace last Revised ending")
+    precondition(compilations == 0 && handsFree.book.jobs.isEmpty)
+    respond?("Apply those changes.")
+    precondition(compilations == 1 && handsFree.book.jobs.isEmpty)
+    handsFree.book.folder = root.appendingPathComponent("other").path
+    respond?("Go ahead")
+    precondition(handsFree.book.jobs.isEmpty)
+    handsFree.book.folder = root.path
+    respond?("Start working on it")
+    let confirm = respond
+    confirm?("Go ahead")
+    confirm?("Go ahead")
+    let batchDeadline = Date().addingTimeInterval(5)
+    while voice.pending != nil && Date() < batchDeadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    precondition(
+      handsFree.book.jobs.count == 1 && handsFree.book.jobs.first?.tokens == 21
+        && handsFree.book.jobs.first?.edit == false && handsFree.book.draft.isEmpty)
+    respond?("Pause")
+    precondition(!voice.conversation && voice.muted && !voice.listening)
+    voice.conducting = false
+    print(
+      "PASS: hands-free batching, correction, changed project, one read-only approval and token accounting"
+    )
     let chatDesk = Desk(file: root.appendingPathComponent("chat-state"), binary: binary)
     chatDesk.book.folder = root.path
     chatDesk.finished = { job in _ = voice.continueConversation(job, chatDesk) }
@@ -315,7 +559,12 @@ import Foundation
     precondition(chatDesk.book.draft.isEmpty)
     respond?("What's running?")
     precondition(prompts.last!.contains("2 sessions"))
+    voice.allowFinalReview = { false }
     respond?("Ask Store to check checkout")
+    precondition(voice.needsLuna && voice.reviewed == nil && voice.route == nil)
+    voice.allowFinalReview = { true }
+    respond?("Orca review")
+    precondition(voice.conversationEngine.actualMode == .hosted)
     precondition(voice.route?.label == "Store" && voice.reviewed != nil)
     respond?("No")
     respond?("Yes")
@@ -339,6 +588,7 @@ import Foundation
     voice.startConversation(chatDesk)
     respond?("new topic")
     respond?(sample)
+    if voice.reviewed == nil { respond?("Orca review") }
     precondition(
       voice.route?.label == "AetherCloud" && prompts.last!.contains("Hold production")
         && prompts.last!.contains("OneTake. Keep design except navigation.")

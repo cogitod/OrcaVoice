@@ -7,6 +7,14 @@ build=()
 if command -v one-build >/dev/null; then build=(one-build); fi
 ${build[@]+"${build[@]}"} ../../node_modules/.bin/esbuild speech-worker.mjs --bundle --platform=node --format=esm --outfile="$tmp/worker.mjs"
 node -p 'process.execPath' > "$tmp/node.path"
+if [[ "${2:-}" == --latency ]]; then
+  for phrase in 'What makes a good picnic?' 'What food travels well?' 'What if it rains?' 'Can we bring a dog?' 'How can we reduce waste?' 'What should we pack?'; do
+    say -v Alex -r 155 -o "$tmp/voice.aiff" "$phrase"
+    ffmpeg -v error -y -i "$tmp/voice.aiff" -af 'adelay=400,apad=pad_dur=1.5' -ar 16000 -ac 1 -f f32le "$tmp/$phrase.raw"
+  done
+  /usr/bin/time -l "$1" --latency "$tmp"
+  exit
+fi
 for phrase in 'List tasks' 'What are my tasks' 'Stop' 'Orca stop' 'Hold production' 'Cancel'; do
   say -v Alex -r 145 -o "$tmp/voice.aiff" "$phrase"
   ffmpeg -v error -y -i "$tmp/voice.aiff" -af 'adelay=400,apad=pad_dur=1.5' -ar 16000 -ac 1 -f f32le "$tmp/voice.raw"

@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 // BreathFlow floating bar, adapted for OrcaVoice. Copyright 2026 Cogito Innovation.
 import SwiftUI
@@ -576,35 +577,45 @@ struct VoicePanel: View {
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
+  @State private var settings = false
+  @AppStorage("voiceCloudContext") private var cloudAllowed = false
+  @AppStorage("conversationProvider") private var provider = ConversationMode.preferred
+  @AppStorage("showVoiceTranscript") private var transcript = true
 
   var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
   var status: String {
+    if voice.speaking { return voice.listening ? "Speaking · Mic on" : "Speaking" }
     if voice.reviewed != nil { return "Confirm" }
-    if voice.thinking { return "Thinking" }
+    if voice.pending != nil { return "Codex · Mic on" }
+    if voice.collecting { return "Taking notes" }
+    if voice.thinking { return voice.stateLabel }
     if attention.sending { return "Sending" }
     if voice.listening { return "Listening" }
     if voice.conversation { return "Speaking" }
+    if voice.paused { return "Resume" }
+    if voice.muted { return "Unmute and talk" }
     if !attention.agents.isEmpty { return "Needs you" }
     return "Talk to Orca"
   }
   var caption: String {
     if !desk.warning.isEmpty { return desk.warning }
     if !voice.notice.isEmpty { return voice.notice }
-    if !voice.partial.isEmpty { return voice.partial }
+    if transcript && !voice.partial.isEmpty { return voice.partial }
     if voice.conversation { return voice.cue }
     return ""
   }
   func toggleVoice() {
     if active || attention.answering != nil {
-      voice.stopConversation()
-      attention.cancel()
-      voice.hush()
-      voice.end()
+      voice.mute()
+      return
+    }
+    if provider.usesCloud && !cloudAllowed {
+      settings = true
       return
     }
     voice.hush()
     voice.conducting = true
-    voice.mode = .hosted
+    voice.mode = provider
     voice.continuous = true
     voice.startConversation(desk)
   }
@@ -618,26 +629,49 @@ struct VoicePanel: View {
       .contextMenu { Button("Back to Orca Voice") { details = false } }
     } else {
       VStack(spacing: 0) {
-        Button(action: toggleVoice) {
-          HStack(spacing: 9) {
-            VoiceOrb(mode: voice.listening ? .listening : .idle, size: 34)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(status).font(.system(size: 13, weight: .semibold))
-              if !active {
-                Text("GPT Luna").font(.caption2).foregroundStyle(
-                  .secondary)
+        HStack(spacing: 0) {
+          Button(action: toggleVoice) {
+            HStack(spacing: 9) {
+              VoiceOrb(
+                mode: voice.speaking || voice.thinking
+                  ? .processing : voice.listening ? .listening : .idle, size: 34)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(status).font(.system(size: 13, weight: .semibold))
+                if !active || provider.usesCloud {
+                  Text(
+                    provider.usesCloud
+                      ? (cloudAllowed ? "Cloud enabled" : "Review privacy")
+                      : provider == .apple ? "On device" : provider.rawValue
+                  ).font(.caption2)
+                    .foregroundStyle(
+                      .secondary)
+                }
               }
-            }
-            Spacer(minLength: 0)
-            VoiceWave(active: voice.listening).frame(width: active ? 94 : 44, height: 30)
-            if active { Image(systemName: "stop.fill").font(.caption) }
-          }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-          .accessibilityLabel(active ? "Stop voice" : status)
-          .help(
-            active
-              ? "Stop listening and speaking"
-              : "Start continuous conversation. GPT Luna receives transcripts and uses quota.")
+              Spacer(minLength: 0)
+              VoiceWave(active: voice.listening || voice.speaking).frame(
+                width: active ? 76 : 36, height: 30)
+              if active { Image(systemName: "stop.fill").font(.caption) }
+            }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
+          }.buttonStyle(.plain)
+            .accessibilityLabel(active ? "Stop voice" : status)
+            .help(
+              active
+                ? "Stop listening and speaking"
+                : provider.usesCloud
+                  ? "Start continuous conversation. GPT Luna receives transcripts and uses quota."
+                  : "Start continuous listening with " + provider.rawValue)
+          Button {
+            settings = true
+          } label: {
+            Image(systemName: "slider.horizontal.3").padding(.trailing, 12)
+          }
+          .buttonStyle(.plain).help("Voice settings, diagnostics and feedback")
+          .accessibilityLabel("Voice settings, diagnostics and feedback")
+        }
+        if voice.needsLuna {
+          Button("Share this topic with Luna once") { voice.enableReview(desk) }
+            .disabled(voice.speaking).padding(.bottom, 10)
+        }
         if !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
@@ -651,8 +685,24 @@ struct VoicePanel: View {
       .clipShape(RoundedRectangle(cornerRadius: 24))
       .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.16)))
       .overlay(alignment: .top) { WindowDragHandle().frame(width: 70, height: 8) }
-      .preferredColorScheme(.dark).fixedSize()
+      .fixedSize()
+      .popover(isPresented: $settings) {
+        VoiceSettingsView(
+          voice: voice, desk: desk, speaker: voice.speaker, session: voice.session,
+          provider: $provider)
+      }
       .contextMenu {
+        Button("Voice Settings…") { settings = true }
+        Toggle("Live transcript", isOn: $transcript)
+        if voice.pending != nil {
+          Button("Cancel Codex task") { voice.cancelWork() }
+        }
+        if active { Button("Mute microphone and end voice") { toggleVoice() } }
+        if !desk.book.jobs.isEmpty {
+          let completed = desk.book.jobs.filter { $0.phase == .finished }.count
+          let tokens = desk.book.jobs.compactMap(\.tokens).reduce(0, +)
+          Text("Codex · \(completed) done · \(tokens) reported tokens")
+        }
         Toggle("Announce blockers", isOn: $attention.alerts)
         Button("History and manual controls") {
           voice.conducting = false

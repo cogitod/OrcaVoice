@@ -22,6 +22,7 @@ import SwiftUI
     var reviewResponse: ((String) -> Void)?
     let reviewing = Voice { _, callback in reviewResponse = callback }
     reviewing.mode = .hosted
+    reviewing.allowFinalReview = { true }
     reviewing.conducting = true
     reviewing.attention = attention
     let address = "00000000-0000-4000-8000-000000000003"
@@ -65,6 +66,20 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])?.write(
       to: URL(fileURLWithPath: "preview.png"))
 
+    let settings = NSHostingView(
+      rootView: VoiceSettingsView(
+        voice: voice, desk: desk, speaker: voice.speaker, session: voice.session,
+        provider: .constant(.preferred)))
+    window.contentView = settings
+    window.setContentSize(settings.fittingSize)
+    RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+    settings.layoutSubtreeIfNeeded()
+    guard let shot = settings.bitmapImageRepForCachingDisplay(in: settings.bounds) else {
+      throw CocoaError(.fileWriteUnknown)
+    }
+    settings.cacheDisplay(in: settings.bounds, to: shot)
+    try shot.representation(using: .png, properties: [:])?.write(
+      to: URL(fileURLWithPath: "settings.png"))
     var measured: [CGFloat] = []
     let bar = NSHostingController(
       rootView: VoicePanel(

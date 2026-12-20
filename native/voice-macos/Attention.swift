@@ -273,7 +273,7 @@ final class Attention: ObservableObject {
     }
     tick += 1
     if let challenge, challenge.deadline < Date() || !voice.busy { cancel() }
-    guard alerts, !voice.conversation, !voice.busy, answering == nil else { return }
+    guard alerts, !voice.muted, !voice.conversation, !voice.busy, answering == nil else { return }
     if let job = desk.book.jobs.last(where: { $0.phase == .blocked }), !local.contains(job.id) {
       local.insert(job.id)
       if auto {
