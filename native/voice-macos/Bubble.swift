@@ -187,6 +187,7 @@ final class App: NSObject, NSApplicationDelegate {
       panel.orderFrontRegardless()
     }
   }
+  func applicationWillTerminate(_ notification: Notification) { voice.stopConversation() }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()

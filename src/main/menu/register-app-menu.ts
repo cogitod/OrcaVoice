@@ -1,3 +1,4 @@
+import { voiceInstalled, launchOrcaVoice } from '../ipc/voice-conductor'
 import { BrowserWindow, Menu, app } from 'electron'
 import { getEffectiveKeybindingsForAction } from '../../shared/keybindings/effective'
 import type { KeybindingActionId, KeybindingOverrides } from '../../shared/keybindings/types'
@@ -123,6 +124,9 @@ function buildAndApplyMenu(options: RegisterAppMenuOptions): void {
       labeledAppMenuRole('about', 'menu.about', 'About Orca'),
       checkForUpdatesItem,
       settingsItem,
+      ...(isMac && voiceInstalled()
+        ? [{ label: translateMain('menu.orcaVoice', 'Orca Voice'), click: launchOrcaVoice }]
+        : []),
       { type: 'separator' },
       labeledAppMenuRole('services', 'menu.services', 'Services'),
       { type: 'separator' },

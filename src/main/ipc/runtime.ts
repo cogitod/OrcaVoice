@@ -1,3 +1,4 @@
+import { bindVoiceRuntime } from './voice-conductor'
 import type { RendererStatusPublication } from '../../shared/agent-status/renderer-status-publication'
 import { BrowserWindow, ipcMain } from 'electron'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
@@ -143,6 +144,7 @@ export function registerRuntimeHandlers(runtime: OrcaRuntimeService): void {
   })
   // The window's views of teammates' workspaces are answered by the same dispatcher.
   setTeammateViewHost({ runtime, dispatcher })
+  bindVoiceRuntime(dispatcher)
 
   ipcMain.handle(
     'runtime:call',

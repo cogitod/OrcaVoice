@@ -576,7 +576,7 @@ struct VoicePanel: View {
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
-  @AppStorage("localConductor") private var local = false
+  @AppStorage("localConductor") private var local = true
 
   var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
   var status: String {
@@ -634,7 +634,7 @@ struct VoicePanel: View {
             if active { Image(systemName: "stop.fill").font(.caption) }
           }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
         }.buttonStyle(.plain)
-          .accessibilityLabel(active ? "Stop voice" : "Talk to Orca")
+          .accessibilityLabel(active ? "Stop voice" : status)
           .help(
             active
               ? "Stop listening and speaking"

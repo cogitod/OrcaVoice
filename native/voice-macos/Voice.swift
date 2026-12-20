@@ -5,7 +5,32 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   @Published private(set) var conversation = false
   @Published var conducting = false
   private(set) var route: Conductor.Route?
-  private var following: [String: AgentFeed.Agent] = [:]
+  private var ownerAction: OwnerAction?
+  private var workers = [SupervisedWorker]()
+  private var stopping: SupervisedWorker?
+  private var listedAt = Date.distantPast
+  private var checkingReplies = false
+  func receiveInbox(_ items: [DesktopRuntime.Item]) {
+    if conversation && attention?.alerts == true { updates += items.prefix(3).map(\.spoken) }
+  }
+  private func checkTurns(_ desk: Desk) {
+    guard conducting, !checkingReplies else { return }
+    let folder = project
+    let file = desk.deliveryFile
+    checkingReplies = true
+    DispatchQueue.global(qos: .utility).async {
+      let receipts = TurnReceipt.pending(folder, file: file)
+      let answers = receipts.compactMap { receipt in receipt.check().map { (receipt, $0) } }
+      DispatchQueue.main.async {
+        self.checkingReplies = false
+        guard self.conversation, self.project == folder else { return }
+        for (receipt, line) in answers {
+          self.updates.append(line)
+          TurnReceipt.finish(receipt, folder: folder, file: file)
+        }
+      }
+    }
+  }
   private var workspaceRequest: WorkspaceRequest?
   private var pendingBrief = ""
   private var priorDraft = ""
@@ -135,6 +160,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   func startConversation(_ desk: Desk) {
     guard !busy, !conversation, attention?.sending != true else { return }
     if conducting {
+      if mode == .local && dialogue == nil { conversationEngine.prepareLocal() }
       activeDesk = desk
       desk.book.voiceBuffer = "orca-voice:" + mode.rawValue
     }
@@ -188,6 +214,9 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     guard conversation else { return }
     connected = false
     endMonitor()
+    conversationEngine.closeLocal()
+    pipeline?.stop()
+    pipeline = nil
     activeDesk?.book.voiceBuffer = nil
     activeDesk = nil
     previousRecipients = []
@@ -204,7 +233,9 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     workspaceRequest = nil
     route = nil
     pendingBrief = ""
-    following = [:]
+    ownerAction = nil
+    workers = []
+    stopping = nil
     updates = []
     cue = ""
     turn = UUID()
@@ -278,17 +309,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
           + VoiceBrief.compact(agent.lastAssistantMessage ?? "Review in Orca.", 160))
       announced(agent.id)
     }
-    for fresh in feed.result.agents {
-      guard let address = fresh.orcaSessionId, let old = following[address], old.id == fresh.id,
-        old.workspace == fresh.workspace, old.title == fresh.title, old.repo == fresh.repo
-      else { continue }
-      if fresh.state == "done", let text = fresh.lastAssistantMessage,
-        text != old.lastAssistantMessage
-      {
-        updates.append("Update from " + fresh.label + ". " + VoiceBrief.compact(text, 260))
-      }
-      following[address] = fresh
-    }
+    checkTurns(desk)
     if let old = target,
       let fresh = feed.result.agents.first(where: {
         $0.id == old.id && $0.orcaSessionId == old.orcaSessionId && $0.workspace == old.workspace
@@ -307,7 +328,8 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       nextTurn("", desk)
       return
     }
-    if promptUtterance == nil && !interruptOnly && !thinking && capturing && listening
+    if !speechStarted && promptUtterance == nil && !interruptOnly && !thinking && capturing
+      && listening
       && partial.isEmpty
       && !updates.isEmpty && reviewed == nil
     {
@@ -327,6 +349,10 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       self.turn = UUID()
       self.capturing = false
       let command = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+      if Self.stopCommand(command) {
+        self.stopConversation()
+        return
+      }
       guard
         !["", "end voice", "orca stop", "stop listening", "end conversation"].contains(command),
         self.project == desk.book.buffer
@@ -368,11 +394,101 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     let raw = desk.book.draft
     let snapshot = reviewed
     let approvedRoute = route
+    let worker = stopping
+    stopping = nil
+    let owner = ownerAction
+    ownerAction = nil
     let workspace = workspaceRequest
     workspaceRequest = nil
     reviewed = nil
     route = nil
     if conducting {
+      if let worker, command == "confirm stop worker" {
+        guard snapshot == raw, connected, let breathe,
+          desk.record("authorized", "stop worker", target: worker.dispatchId)
+        else {
+          nextTurn("Nothing stopped.", desk)
+          return
+        }
+        let ticket = turn
+        let authorized = stillAuthorized(ticket, raw)
+        monitorDispatch()
+        breathe.queue.async {
+          let response = worker.stop(authorized: authorized)
+          DispatchQueue.main.async {
+            guard self.conversation, self.turn == ticket else { return }
+            self.endMonitor()
+            self.nextTurn(response, desk)
+          }
+        }
+        return
+      }
+      if command.hasPrefix("stop worker ") {
+        let ordinal = String(command.dropFirst(12))
+        let index =
+          Int(ordinal) ?? ["one", "two", "three", "four", "five"].firstIndex(of: ordinal).map {
+            $0 + 1
+          } ?? 0
+        guard index > 0, index <= 5, workers.indices.contains(index - 1),
+          Date().timeIntervalSince(listedAt) < 60
+        else {
+          nextTurn("Say list workers first.", desk)
+          return
+        }
+        let found = workers[index - 1]
+        stopping = found
+        reviewed = raw
+        nextTurn(
+          "Stop " + found.label
+            + " and its helpers? This may close terminals. Say confirm stop worker or no.", desk)
+        return
+      }
+      if let owner, ["yes", "send", "send it", "go ahead"].contains(command) {
+        guard let breathe, connected, snapshot == raw,
+          desk.record("authorized", owner.text, target: owner.label)
+        else {
+          nextTurn("Review again. Nothing sent.", desk)
+          return
+        }
+        let ticket = turn
+        let scope = Breathe.scope(mode)
+        let session = state.session
+        let authorized = stillAuthorized(ticket, raw)
+        monitorDispatch()
+        breathe.queue.async {
+          let line = owner.perform(breathe, scope: scope, session: session, authorized: authorized)
+          DispatchQueue.main.async {
+            guard self.conversation, self.turn == ticket else { return }
+            self.endMonitor()
+            if line.hasPrefix("Posted to") {
+              desk.book.draft = ""
+              self.state.summary = ""
+              self.checkpoint("posted")
+            }
+            self.nextTurn(line, desk)
+          }
+        }
+        return
+      }
+      if let inbox = attention?.inbox, command.hasPrefix("reply to item ") {
+        let parts = words.split(separator: " ", maxSplits: 4)
+        guard parts.count == 5, let number = Int(parts[3].filter(\.isNumber)),
+          let item = inbox.first(where: { $0.number == number }),
+          inbox.filter({ $0.number == number }).count == 1
+        else {
+          nextTurn("Say reply to item, its number, then your answer.", desk)
+          return
+        }
+        let answer = String(parts[4])
+        guard !OwnerAction.protected(item.question + " " + answer) else {
+          nextTurn("Review permissions and production decisions in Orca.", desk)
+          return
+        }
+        ownerAction = .reply(item, answer)
+        reviewed = raw
+        nextTurn("Reply to " + item.label + "? " + answer + " Say yes or no.", desk)
+        return
+      }
       if breathe != nil && !connected && (workspace != nil || approvedRoute != nil) {
         nextTurn("Reconnect to Breathe and review again. Nothing sent.", desk)
         return
@@ -452,14 +568,11 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
           if chats.count != approvedRoute.chats.count {
             self.checkpoint("check delivery")
           }
-          for chat in chats {
-            if let address = chat.orcaSessionId { self.following[address] = chat }
-          }
           self.nextTurn(message, desk)
         }
         return
       }
-      if (workspace != nil || approvedRoute != nil)
+      if (workspace != nil || approvedRoute != nil || owner != nil || worker != nil)
         && ["no", "no thanks", "don't send", "reject"].contains(command)
       {
         compiled = ""
@@ -659,11 +772,38 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   }
 
   private func answer(_ topic: String, _ desk: Desk) -> Bool {
+    if ["workers", "listworkers", "activeworkers"].contains(Conductor.key(topic)) {
+      let ticket = turn
+      DispatchQueue.global(qos: .userInitiated).async {
+        let active = SupervisedWorker.active()
+        DispatchQueue.main.async {
+          guard self.conversation, self.turn == ticket else { return }
+          self.workers = active ?? []
+          self.listedAt = Date()
+          let lines = self.workers.prefix(5).enumerated().map {
+            "Worker " + String($0.offset + 1) + ". " + $0.element.label
+          }
+          self.nextTurn(
+            active == nil
+              ? "Worker list unavailable."
+              : lines.isEmpty
+                ? "No active local supervised workers." : lines.joined(separator: ". "), desk)
+        }
+      }
+      return true
+    }
     if breathe != nil
       && ["tasks", "mytasks", "listtasks", "whataremytasks", "taskstatus", "whatsdone"].contains(
         Conductor.key(topic))
     {
       checkWork(desk, spoken: true)
+      return true
+    }
+    if let inbox = attention?.inbox,
+      ["inbox", "whatneedsme", "whatneedsmyattention", "attention"].contains(Conductor.key(topic)),
+      !inbox.isEmpty
+    {
+      nextTurn(inbox.prefix(4).map(\.spoken).joined(separator: ". "), desk)
       return true
     }
     if let directory = attention?.directory, let result = directory.answer(topic) {
@@ -700,6 +840,17 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
   private func translate(_ result: ConversationResult, _ desk: Desk) -> Bool {
     guard conducting, let action = result.action else { return false }
+    if ["read", "open", "launch", "propose"].contains(action) {
+      let source = Conductor.key(desk.book.draft)
+      let verified = (result.recipients ?? []).allSatisfy { target in
+        let name = Conductor.key(String(target.split(separator: ":").last ?? ""))
+        return !name.isEmpty && (target == "previous" || source.contains(name))
+      }
+      guard verified else {
+        nextTurn("I couldn't match that name to what you said. Who should handle this?", desk)
+        return true
+      }
+    }
     if [
       "tasks", "status", "attention", "bots", "groups", "sessions", "projects", "workspaces",
       "runs",
@@ -708,6 +859,10 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       desk.book.draft = priorDraft
       desk.book.notes?[project] = priorNote
       return answer(action, desk)
+    }
+    if ["propose", "launch"].contains(action), Self.productionAction(result.intent) {
+      nextTurn("Production decisions stay with you in Orca. Nothing sent.", desk)
+      return true
     }
     if ["open", "launch"].contains(action) {
       guard let name = result.recipients?.first, result.recipients?.count == 1,
@@ -759,6 +914,24 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     do {
       let requested = result.recipients ?? []
       let names = requested == ["previous"] ? previousRecipients : requested
+      if DesktopRuntime.enabled, names.count == 1, let name = names.first,
+        name.lowercased().hasPrefix("group:")
+      {
+        let matches = attention.directory.groups.filter {
+          Conductor.key($0.name) == Conductor.key(String(name.dropFirst(6)))
+        }
+        guard matches.count == 1, let room = matches.first,
+          let members = attention.directory.memberNames(room)
+        else {
+          nextTurn("I cannot verify that room. Review it in Orca.", desk)
+          return true
+        }
+        let proposal = OwnerAction.room(room, members, brief)
+        ownerAction = proposal
+        reviewed = desk.book.draft
+        nextTurn("Post to " + proposal.label + "? " + brief + " Say yes or no.", desk)
+        return true
+      }
       if names.count > 1
         && names.allSatisfy({ name in
           name.hasPrefix("bot:")
@@ -770,10 +943,16 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       {
         let projects = names.map { String($0.split(separator: ":").last ?? "") }
         let front = try attention.directory.resolve(["bot:AetherCloud"])
+        let complete = projects.allSatisfy { Conductor.key(brief).contains(Conductor.key($0)) }
+        let original = desk.book.draft
+        guard complete || (!original.contains("\n") && original.count < 1500) else {
+          nextTurn("Please confirm which task goes to each project.", desk)
+          return true
+        }
         let instruction =
           "Coordinate only " + projects.joined(separator: ", ")
           + ". Use Breathe separately for each project. Share only its own task. Hold production. Report each outcome separately. "
-          + brief
+          + (complete ? brief : original)
         propose(front, instruction, desk)
       } else {
         let destination = try attention.directory.resolve(names)
@@ -829,7 +1008,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     conversationEngine.run(mode, request) { [weak self, weak desk] result in
       guard let self, let desk, self.turn == token, self.conversation else { return }
       self.thinking = false
-      if !self.partial.isEmpty { return }
+      if self.speechStarted || !self.partial.isEmpty { return }
       self.cancelReply()
       guard desk.book.buffer == self.project, desk.book.draft == raw else {
         self.stopConversation()
@@ -888,6 +1067,9 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   @Published var listening = false
   @Published var partial = ""
   @Published var notice = ""
+  private var pipeline: SpeechPipeline?
+  private var interrupted = false
+  private var speechStarted = false
   private let engine = AVAudioEngine()
   private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
   private let speaker = AVSpeechSynthesizer()
@@ -921,6 +1103,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       openMicrophone()
       return
     }
+    interrupted = false
     let u = AVSpeechUtterance(string: text)
     promptUtterance = u
     speaker.speak(u)
@@ -931,6 +1114,10 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     DispatchQueue.main.async {
       guard utterance === self.promptUtterance, self.reply != nil else { return }
       self.promptUtterance = nil
+      if self.listening && self.pipeline != nil {
+        self.resetTimeout()
+        return
+      }
       if self.listening {
         let callback = self.reply
         self.reply = nil
@@ -980,6 +1167,10 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
           self.fail("Enable microphone access in System Settings.")
           return
         }
+        if self.conducting && self.conversation {
+          self.beginLocalSpeech()
+          return
+        }
         SFSpeechRecognizer.requestAuthorization { status in
           DispatchQueue.main.async {
             guard token == self.generation else { return }
@@ -1007,6 +1198,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       cancelReply()
       return true
     }
+    speechStarted = false
     generation += 1
     silence?.invalidate()
     if tapped {
@@ -1031,9 +1223,107 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   }
   static func playbackStop(_ transcript: String) -> Bool {
     let words = transcript.lowercased().split { !$0.isLetter }.suffix(2).joined(separator: " ")
-    return ["stop", "cancel", "orca stop", "orca cancel", "end voice"].contains(words)
+    return ["stop", "cancel", "orca stop", "orca cancel", "end voice", "can stop", "can cancel"]
+      .contains(words)
   }
 
+  static func productionAction(_ text: String) -> Bool {
+    let words = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
+    return words.range(
+      of:
+        #"\b(deploy|release|publish|promote|ship|approve|authorize|enable|push|merge)\w*\b.{0,60}\b(prod|production|live)\b|\b(prod|production) (approval|deploy\w*|release|rollout)\b"#,
+      options: .regularExpression) != nil
+  }
+  static func stopCommand(_ words: String) -> Bool {
+    [
+      "stop", "cancel", "orcastop", "orcacancel", "orcanstop", "orcancancel", "endvoice",
+      "stoplistening",
+    ].contains(Conductor.key(words))
+  }
+  private func beginLocalSpeech() {
+    if pipeline == nil { pipeline = SpeechPipeline() }
+    guard let pipeline else {
+      fail("Local speech engine unavailable. Check the Orca Voice install.")
+      return
+    }
+    pipeline.receive = { [weak self] in self?.receiveSpeech($0) }
+    pipeline.failed = { [weak self] in
+      self?.fail("Local speech stopped. Check the Parakeet and Silero models.")
+    }
+    let node = engine.inputNode
+    do {
+      if !node.isVoiceProcessingEnabled { try node.setVoiceProcessingEnabled(true) }
+    } catch {
+      fail("Echo cancellation unavailable. Check the audio device.")
+      return
+    }
+    let format = node.outputFormat(forBus: 0)
+    guard format.channelCount > 0, format.sampleRate > 0 else {
+      fail("No microphone available.")
+      return
+    }
+    let token = generation
+    node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak pipeline] buffer, _ in
+      if let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+        var peak: Float = 0
+        for i in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
+          peak = max(peak, abs(samples[i]))
+        }
+        Meter.shared.push(min(1, Double(peak) * 8))
+      }
+      pipeline?.push(buffer, id: token)
+    }
+    tapped = true
+    do { try engine.start() } catch { fail("Could not start microphone.") }
+  }
+  private func receiveSpeech(_ event: SpeechPipeline.Event) {
+    guard event.id == generation, conversation, listening else { return }
+    if event.kind == "onset" {
+      speechStarted = true
+      if promptUtterance != nil {
+        interrupted = true
+        promptUtterance = nil
+        speaker.stopSpeaking(at: .immediate)
+      }
+      resetTimeout()
+      return
+    }
+    if Self.stopCommand(event.text) && event.kind == "final" {
+      stopConversation()
+      return
+    }
+    if event.kind == "partial" {
+      if !interruptOnly { partial = event.text }
+      return
+    }
+    guard event.kind == "final" else { return }
+    speechStarted = false
+    partial = ""
+    guard !interruptOnly, let callback = reply else { return }
+    let words = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if interrupted && reviewed != nil {
+      stopping = nil
+      ownerAction = nil
+      reviewed = nil
+      route = nil
+      workspaceRequest = nil
+      compiled = ""
+      if let desk = activeDesk,
+        words.isEmpty
+          || ["yes", "send", "sendit", "goahead", "startit", "openit"].contains(
+            Conductor.key(words))
+      {
+        nextTurn("Review interrupted. Please repeat the request.", desk)
+        return
+      }
+    }
+    guard !words.isEmpty else {
+      resetTimeout()
+      return
+    }
+    cancelReply()
+    callback(words)
+  }
   private func begin() {
     guard let recognizer, recognizer.supportsOnDeviceRecognition else {
       fail("On-device US English dictation unavailable. You can type here.")

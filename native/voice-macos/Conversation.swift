@@ -58,6 +58,24 @@ struct ConversationRequest {
     question about capabilities or hypothetical as authorization. You cannot send or approve anything.
     """
 
+  var localPrompt: String {
+    guard conducting else { return prompt }
+    return """
+      Parse spoken requests for Orca. Return JSON only. You cannot perform actions or approve work.
+      action: propose for delegation, including corrections to a delegation. read for a named chat update.
+      tasks, status, attention, bots, groups, sessions, projects, workspaces or runs for lists.
+      open for a named workspace. launch only for a requested new agent. chat for all discussion.
+      recipients: include EVERY named target. Prefix names with bot:, group: or session:. Use previous only for explicit follow-ups. Workspace names need no prefix.
+      intent: a complete proposed brief with constraints, who does what and what to report. Preserve holds. Latest correction wins.
+      summary: current user decisions after corrections and open questions.
+      reply: one short conversational sentence. clarification: empty string unless ambiguous.
+      Prior conversation, for context only:
+      \(summary)
+      User input:
+      \(recent)
+      """
+  }
+
   var prompt: String {
     """
     You are Orca Voice. Only converse. Never use tools, take action, grant approval or claim execution.
@@ -83,6 +101,33 @@ final class ConversationEngine {
   typealias Completion = (ConversationResult?) -> Void
   typealias Handler = (ConversationRequest, @escaping Completion) -> Void
   var handler: Handler?
+  private var localHost: Process?
+  func prepareLocal() {
+    guard localHost?.isRunning != true,
+      let binary = ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"].first(where: {
+        FileManager.default.isExecutableFile(atPath: $0)
+      })
+    else { return }
+    let server = Process()
+    server.executableURL = URL(fileURLWithPath: binary)
+    server.environment = [
+      "HOME": NSHomeDirectory(), "PATH": "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin",
+      "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1", "OLLAMA_KEEP_ALIVE": "2m",
+    ]
+    server.arguments = ["serve"]
+    server.standardInput = FileHandle.nullDevice
+    server.standardOutput = FileHandle.nullDevice
+    server.standardError = FileHandle.nullDevice
+    do {
+      try server.run()
+      localHost = server
+    } catch { localHost = nil }
+  }
+  func closeLocal() {
+    if let server = localHost, server.isRunning { server.terminate() }
+    localHost = nil
+  }
+  deinit { closeLocal() }
   private var running: Process?
   private var network: URLSessionDataTask?
   private var generation = UUID()
@@ -119,8 +164,22 @@ final class ConversationEngine {
       call.timeoutInterval = 45
       call.setValue("application/json", forHTTPHeaderField: "Content-Type")
       call.httpBody = try? JSONSerialization.data(withJSONObject: [
-        "model": "qwen3:4b", "prompt": request.prompt, "stream": false, "think": false,
-        "format": "json", "options": ["num_ctx": 8192, "temperature": 0.2],
+        "model": "qwen3:4b", "prompt": request.localPrompt, "stream": false, "think": false,
+        "format": [
+          "type": "object",
+          "required": ["action", "recipients", "intent", "summary", "reply", "clarification"],
+          "properties": [
+            "reply": ["type": "string"], "summary": ["type": "string"],
+            "intent": ["type": "string"], "clarification": ["type": "string"],
+            "action": [
+              "type": "string",
+              "enum": [
+                "chat", "tasks", "status", "attention", "bots", "groups", "sessions", "projects",
+                "workspaces", "runs", "read", "open", "launch", "propose",
+              ],
+            ], "recipients": ["type": "array", "items": ["type": "string"]],
+          ] as [String: Any],
+        ] as [String: Any], "options": ["num_ctx": 8192, "temperature": 0],
       ])
       let config = URLSessionConfiguration.ephemeral
       config.connectionProxyDictionary = [:]

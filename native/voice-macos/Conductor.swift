@@ -10,6 +10,7 @@ struct Conductor {
     let id, name: String
     let members: [String]
     let remote: Bool
+    var revision: Int? = nil
   }
   struct Route {
     let names: [String]
@@ -33,6 +34,7 @@ struct Conductor {
   }
 
   static func read(_ sessions: [AgentFeed.Agent]) -> Self {
+    if DesktopRuntime.enabled { return DesktopRuntime.directory(sessions) }
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Orca")
     let profile =
@@ -69,11 +71,31 @@ struct Conductor {
   }
 
   private static func rows(_ file: URL, _ sql: String) -> [[String]] {
+    if let rows = query(file.path, sql) { return rows }
+    // A read-only WAL database without sidecars cannot create its shared memory file.
+    func snapshot() -> [AnyHashable]? {
+      guard
+        !["-wal", "-shm", "-journal"].contains(where: {
+          FileManager.default.fileExists(atPath: file.path + $0)
+        }),
+        let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+        let date = values.contentModificationDate, let size = values.fileSize
+      else { return nil }
+      return [date, size]
+    }
+    guard let initial = snapshot(), let rows = query(file.absoluteString + "?immutable=1", sql),
+      initial == snapshot()
+    else { return [] }
+    return rows
+  }
+
+  private static func query(_ path: String, _ sql: String) -> [[String]]? {
     var db: OpaquePointer?
     defer { sqlite3_close(db) }
-    guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK
+    else { return nil }
     var statement: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+    guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
     defer { sqlite3_finalize(statement) }
     var result = [[String]]()
     while true {
@@ -84,7 +106,7 @@ struct Conductor {
           (0..<sqlite3_column_count(statement)).map {
             sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
           })
-      default: return []
+      default: return nil
       }
     }
   }
@@ -270,7 +292,7 @@ struct WorkspaceRequest: Equatable {
   }
   static func tracking(_ id: String, _ session: UUID) -> String {
     "\nTrack this task in BreatheMCP work " + id + " for voice session " + session.uuidString
-      + ". Claim before working. Report blockers and verified results there. No production approval."
+      + ". Claim before working. Record evidence and status in Breathe. Reply with outcome, checks and blockers separately. This does not authorize production changes or bypass any permission."
   }
   func perform(breathe: Breathe, scope: String, session: UUID, authorized: () -> Bool) -> String {
     guard authorized(), Self.lookup(name, launch: launch, task: task) == self else {
@@ -305,6 +327,7 @@ struct Delivery: Codable {
   var receipts = [String: String]()
   var uncertain: String?
   struct Outcome {
+    var turns = [TurnReceipt]()
     var accepted = [AgentFeed.Agent]()
     var message = ""
     var complete = false
@@ -381,9 +404,12 @@ struct Delivery: Codable {
           throw Conductor.Problem(
             "Delivery to " + chat.name + " uncertain. Check Orca before starting over.")
         }
+        let turn = TurnReceipt(request: id, session: address, work: workID, recipient: chat.name)
+        result.turns.append(turn)
         batch.receipts[address] = id
         batch.uncertain = nil
         try persist()
+        try TurnReceipt.store(turn, folder: folder, file: file)
         result.accepted.append(chat)
       }
       result.complete = true
