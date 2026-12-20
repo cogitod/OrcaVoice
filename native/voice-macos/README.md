@@ -4,6 +4,14 @@ Tap **Talk to Orca** once. Speak naturally. Orca listens, answers aloud, and che
 
 ![Orca Voice at rest, listening and confirming a request](preview.png)
 
+## Hands-free wake
+
+In **Voice Settings → Advanced → Listening & Privacy**, enable **Hands-free wake**. This unmutes Orca. An ear in the menu bar means the microphone is listening locally. Say **Hey Orca** or **Orca** on its own and wait for the reply. Orca returns to a pending question first. With no request pending, it starts a conversation. After a background launch, click the waveform once to enable the panel and listener.
+
+Wake listening takes precedence over immediate listening after alerts. Anyone nearby can wake Orca. Waking never answers a question or approves an edit. The separate per-turn prefix setting still applies during conversation. Control–Option–M mutes the microphone. Disable wake listening to stop idle capture permanently.
+
+Idle recognition requires on-device US English dictation plus Microphone and Speech Recognition permissions. The app discards idle audio and recognition results. Your normal provider and transcript settings apply after activation.
+
 ## Desktop lifecycle in build 23
 
 On macOS the desktop runtime starts Voice and an in-process Rust Breathe worker together. Voice uses the inherited Orca pipe. Codex gets a session-specific, read-only `context_resume` tool for connected local projects through an authenticated loopback endpoint inside Orca. Orca rechecks the folder mapping before returning a brief. Closing the chat revokes its grant. Committing to quit stops the Voice child, closes the endpoint and drains the worker. No separate Breathe executable is packaged. Models and the microphone are activated on demand.

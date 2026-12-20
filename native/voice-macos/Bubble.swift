@@ -158,6 +158,8 @@ final class App: NSObject, NSApplicationDelegate {
     if getppid() != parent { quit() }
   }
 
+  private let wake = WakeListener()
+  private var wakeIndicator: AnyCancellable?
   private var presentation: AnyCancellable?
   private var engaged = false
   var status: AnyCancellable?
@@ -261,6 +263,13 @@ final class App: NSObject, NSApplicationDelegate {
         self.panel.orderOut(nil)
       }
     }
+    wakeIndicator = voice.$wakeReady.combineLatest(voice.$wakeStatus, voice.$wakeEnabled)
+      .sink { [weak self] ready, label, enabled in
+        self?.item.button?.image = NSImage(systemSymbolName: ready ? "ear" : "waveform.circle",
+          accessibilityDescription: ready ? label : "Orca Voice")
+        self?.item.button?.toolTip = enabled ? label : "Orca Voice"
+      }
+    wake.attach(voice, attention, desk)
     attention.start(desk, voice)
   }
   @objc private func sleeping() {
@@ -271,6 +280,7 @@ final class App: NSObject, NSApplicationDelegate {
     voice.hush()
   }
   func applicationWillTerminate(_ notification: Notification) {
+    wake.stop()
     desk.shutdown()
     voice.conversationEngine.cancel()
     voice.conversationEngine.closeLocal()

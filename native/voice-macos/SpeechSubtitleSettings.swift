@@ -413,6 +413,14 @@ struct VoiceSettingsView: View {
   }
   private var listening: some View {
     Form {
+      Section("Hands-free wake") {
+        Toggle("Unmute and listen for “Hey Orca” or “Orca” while idle", isOn: $voice.wakeEnabled)
+        if voice.wakeEnabled {
+          Text(voice.muted ? "Muted" : voice.wakeStatus).font(.callout.weight(.medium))
+          if voice.muted { Button("Resume wake listening") { voice.resumeAlerts() } }
+        }
+        Text("Uses the microphone and on-device English recognition. Idle audio and text are discarded. Anyone nearby can wake Orca. Wait for the prompt before answering. Control–Option–M mutes listening.")
+      }
       Section("Applies on next start · local microphone") {
         Picker("Interruption sensitivity", selection: $onset) {
           Text("High").tag(2)

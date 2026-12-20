@@ -9,6 +9,6 @@
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSMicrophoneUsageDescription</key><string>Dictate your request while Talk is on.</string>
+<key>NSMicrophoneUsageDescription</key><string>Listen for your spoken requests and optional on-device wake phrases.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe spoken requests on this Mac.</string>
 </dict></plist>

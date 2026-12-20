@@ -403,7 +403,7 @@ struct SpeechSubtitleView: View {
     Divider()
     Toggle("Announce blockers", isOn: $attention.alerts)
     Toggle("Listen after alerts • anyone nearby can approve", isOn: $attention.auto).disabled(
-      !attention.alerts)
+      !attention.alerts || voice.wakeEnabled)
     Toggle("Read replies aloud", isOn: $speak)
     Toggle("Allow “Orca send” for read-only requests", isOn: $commands).disabled(voice.listening)
     Button("Stop speaking") {
@@ -608,6 +608,7 @@ struct VoicePanel: View {
     if attention.sending { return "Sending" }
     if voice.listening { return "Listening" }
     if voice.conversation { return voice.inputID == nil ? "Working" : "Your turn" }
+    if voice.wakeReady { return "Say Hey Orca" }
     if voice.paused { return "Resume" }
     if voice.muted { return "Unmute and talk" }
     if !attention.agents.isEmpty { return "Needs you" }
@@ -792,9 +793,13 @@ struct VoicePanel: View {
           Text("Codex · \(completed) done · \(tokens) reported tokens")
         }
         if voice.muted { Button("Resume spoken alerts") { voice.resumeAlerts() } }
+        Toggle("Unmute and listen for “Hey Orca” or “Orca”", isOn: $voice.wakeEnabled)
+        if voice.wakeEnabled && !voice.muted && !active {
+          Button("Mute microphone") { voice.mute() }
+        }
         Toggle("Announce blockers", isOn: $attention.alerts)
         Toggle("Listen after alerts • anyone nearby can approve", isOn: $attention.auto)
-          .disabled(!attention.alerts)
+          .disabled(!attention.alerts || voice.wakeEnabled)
         Button("History and manual controls") {
           voice.conducting = false
           details = true

@@ -77,6 +77,10 @@ struct SpeechSubtitlePrompt: View {
         Text(voice.partial).lineLimit(3).truncationMode(.head).foregroundStyle(
           Theme.Colors.textSecondary)
       }
+      if attention.requesting && voice.wakeEnabled && !voice.muted && !voice.busy && !typing {
+        Label(voice.wakeStatus, systemImage: voice.wakeReady ? "ear" : "mic.slash")
+          .font(.caption).foregroundStyle(Theme.Colors.textTertiary)
+      }
       if !voice.notice.isEmpty {
         Text(voice.notice).font(.caption).foregroundStyle(Theme.Colors.gold)
       }

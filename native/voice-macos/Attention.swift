@@ -354,19 +354,20 @@ final class Attention: ObservableObject {
       requestedJob = job.id
       local.insert(job.id)
       guard !voice.muted else { return }
-      if auto {
+      if auto && !voice.wakeEnabled {
         ask(job)
       } else {
         voice.speak(
           "Blocked in " + URL(fileURLWithPath: job.folder).lastPathComponent + ". "
-            + (Decision(job.answer)?.detail ?? "") + ". Tap Speak to answer.")
+            + (Decision(job.answer)?.detail ?? "")
+            + (voice.wakeEnabled ? ". Say Hey Orca when ready." : ". Tap Speak to answer."))
       }
       return
     }
     if !unavailable, let agent = agents.first(where: { !announced.contains($0.id) }) {
       requestedAgent = agent
       announced.insert(agent.id)
-      if !voice.muted { readAgent(agent, listen: auto) }
+      if !voice.muted { readAgent(agent, listen: auto && !voice.wakeEnabled) }
     }
   }
   func ask(_ job: Job) {

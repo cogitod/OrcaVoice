@@ -49,6 +49,15 @@ final class Voice: NSObject, ObservableObject {
       if dialogue == nil { UserDefaults.standard.set(muted, forKey: "voiceMuted") }
     }
   }
+  @Published var wakeEnabled = UserDefaults.standard.bool(forKey: "voiceIdleWake") {
+    didSet {
+      UserDefaults.standard.set(wakeEnabled, forKey: "voiceIdleWake")
+      if wakeEnabled { resumeAlerts() }
+    }
+  }
+  @Published var wakeReady = false
+  @Published var wakeStatus = "Wake listening paused"
+
   func resumeAlerts() { muted = false }
   func mute() {
     muted = true
@@ -1788,6 +1797,10 @@ final class Voice: NSObject, ObservableObject {
       guard let self, self.turn == token, self.reply != nil else { return }
       if self.speechStarted && self.pipeline != nil {
         self.resetTimeout()
+        return
+      }
+      if self.wakeEnabled && self.partial.isEmpty && !self.thinking && self.pending == nil {
+        if self.conversation { self.stopConversation() } else { self.cancelReply() }
         return
       }
       if !self.renewIdleCapture() { self.fail("Listening timed out. Finalized thoughts kept.") }
