@@ -32,7 +32,9 @@ const vadModel = await lib.TranscribeModel.load(silero)
 const session = model.createSession({ nThreads: 4 })
 const vad = vadModel.createVadSession({ nThreads: 1 })
 const live = model.capabilities.supportsStreaming
-const language = model.capabilities.languages?.find((code) => code === 'en' || code.startsWith('en-'))
+const language = model.capabilities.languages?.find(
+  (code) => code === 'en' || code.startsWith('en-')
+)
 const baseOptions = { timestamps: 'none', ...(language ? { language } : {}) }
 let options = baseOptions
 const frameMs = vadModel.vadInfo.frameSamples / 16
@@ -67,7 +69,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (Array.isArray(input.terms)) {
     options = { ...baseOptions }
     if (input.terms.length && model.supports?.('context_prompt')) {
-      options.prompt = input.terms.slice(0, 64).reverse().join(', ') + '.'
+      options.prompt = `${input.terms.slice(0, 64).toReversed().join(', ')}.`
     }
     continue
   }

@@ -22,16 +22,16 @@ The helper uses authorized on-device Apple dictation when available. On release 
 
 Use the **Orca** wake word before each turn if enabled. In **Just listen**, these phrases stay in your notes.
 
-| Say | Result |
-| --- | --- |
-| “What's happening right now?” then “What does that even mean?” | Short session counts, then an explanation from the same snapshot. “More details” reads names and states. |
-| “Is AetherCloud working on the backlog?” | Local bot activity plus up to ten recent Breathe work items when a matching project scope is known. Activity alone cannot prove progress. |
-| “Project tasks”, “Project decisions”, “Project evidence” | Read the selected folder's Breathe scope. “Read full reply” expands the list. |
-| “App status”, “List windows”, “Workspace status”, “Unread workspaces” | Read local runtime, window or workspace state. |
-| “Open workspace Checkout”, “Focus window main”, “Mark workspace Checkout in review” | Review one local target. Say **Confirm change** within 60 seconds. Other states include read, unread, to do, in progress and completed. Folder workspaces cannot be activated through the CLI. |
-| “Remember alias lanterns as Lantern”, “Forget alias lanterns” | Review a read-only pronunciation shortcut for the selected folder. Say **Confirm change** to save or remove it. |
-| “List Breathe agents” then “Message Breathe agent one saying Please check the backlog” | Select from up to five active claims in the current project. The spoken list expires after 90 seconds. |
-| “Message Orca bot Store saying Please check checkout” or “Message Orca chat Checkout saying How is it going?” | Review a literal message to a single available chat. |
+| Say                                                                                                           | Result                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| “What's happening right now?” then “What does that even mean?”                                                | Short session counts, then an explanation from the same snapshot. “More details” reads names and states.                                                                                       |
+| “Is AetherCloud working on the backlog?”                                                                      | Local bot activity plus up to ten recent Breathe work items when a matching project scope is known. Activity alone cannot prove progress.                                                      |
+| “Project tasks”, “Project decisions”, “Project evidence”                                                      | Read the selected folder's Breathe scope. “Read full reply” expands the list.                                                                                                                  |
+| “App status”, “List windows”, “Workspace status”, “Unread workspaces”                                         | Read local runtime, window or workspace state.                                                                                                                                                 |
+| “Open workspace Checkout”, “Focus window main”, “Mark workspace Checkout in review”                           | Review one local target. Say **Confirm change** within 60 seconds. Other states include read, unread, to do, in progress and completed. Folder workspaces cannot be activated through the CLI. |
+| “Remember alias lanterns as Lantern”, “Forget alias lanterns”                                                 | Review a read-only pronunciation shortcut for the selected folder. Say **Confirm change** to save or remove it.                                                                                |
+| “List Breathe agents” then “Message Breathe agent one saying Please check the backlog”                        | Select from up to five active claims in the current project. The spoken list expires after 90 seconds.                                                                                         |
+| “Message Orca bot Store saying Please check checkout” or “Message Orca chat Checkout saying How is it going?” | Review a literal message to a single available chat.                                                                                                                                           |
 
 For either message transport, listen to the target and text, then say **Confirm message** within 60 seconds. A plain “yes” dismisses this kind of review. A change in the draft, project, claim or destination invalidates the request. An accepted receipt means the transport accepted the message. It does not prove that someone read it or completed work. Verify uncertain deliveries before repeating. Existing task delegation and group review remain separate.
 

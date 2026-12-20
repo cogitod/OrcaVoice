@@ -1,1 +1,7 @@
-{"name":"orca-voice-dialogue","private":true,"dependencies":{"botium-core":"1.15.20"}}
+{
+  "name": "orca-voice-dialogue",
+  "private": true,
+  "dependencies": {
+    "botium-core": "1.15.20"
+  }
+}
