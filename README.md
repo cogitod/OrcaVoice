@@ -1,3 +1,31 @@
+# OrcaVoice for macOS
+
+A floating voice interface for Codex and Orca. [Install from source and see the voice controls](native/voice-macos/README.md).
+
+![Parked orb and editable transcript](native/voice-macos/preview.png)
+
+## Branches
+
+This is a fork of [stablyai/orca](https://github.com/stablyai/orca). The upstream project remains the source of truth for Orca. Keep `main` a fast-forward mirror of upstream `main`. Develop on `voice` and target it for feature pull requests. The native companion builds independently in `native/voice-macos`. The original Orca documentation follows.
+
+To bring upstream changes forward from a clean checkout, run these commands once the `upstream` remote points to `https://github.com/stablyai/orca.git`.
+
+```sh
+git fetch upstream main
+git fetch origin main voice
+git switch main
+git merge --ff-only origin/main
+git merge --ff-only upstream/main
+git push origin main
+git switch voice
+git merge --ff-only origin/voice
+git merge main
+```
+
+Resolve any conflicts, run the affected checks and the native companion check, then push `voice`. Never reset `voice` to upstream. Updates are deliberate merges. This fork does not run a scheduled sync.
+
+---
+
 <h1 align="center">
   <a href="https://orca.dev"><img src="resources/build/icon.png" alt="Orca" width="64" valign="middle" /></a> Orca
 </h1>

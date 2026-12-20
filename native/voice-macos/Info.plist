@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>cv.cogito.orca.voice</string>
+<key>CFBundleExecutable</key><string>OrcaVoice</string>
+<key>CFBundleName</key><string>Orca Voice</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>LSMultipleInstancesProhibited</key><true/>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Dictate your request while Talk is on.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe spoken requests on this Mac.</string>
+</dict></plist>
