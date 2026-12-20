@@ -138,6 +138,8 @@ final class App: NSObject, NSApplicationDelegate {
     }
   }
 
+  private var presentation: AnyCancellable?
+  private var engaged = false
   var status: AnyCancellable?
   static func main() {
     signal(SIGPIPE, SIG_IGN)
@@ -215,11 +217,23 @@ final class App: NSObject, NSApplicationDelegate {
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
     voice.attention = attention
-    attention.start(desk, voice)
-    if ProcessInfo.processInfo.environment["ORCA_BACKGROUND_LAUNCH"] != "1" {
-      registerMute()
-      panel.orderFrontRegardless()
+    attention.presentationEnabled = ProcessInfo.processInfo.environment["ORCA_BACKGROUND_LAUNCH"] != "1"
+    if attention.presentationEnabled { registerMute() }
+    presentation = Publishers.CombineLatest3(
+      attention.$requestedJob, attention.$requestedAgent, voice.$conversation
+    ).map { job, agent, conversation in
+      job != nil || agent != nil || conversation
+    }.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] needed in
+      guard let self, self.attention.presentationEnabled else { return }
+      if needed {
+        self.engaged = true
+        if !self.panel.isVisible { self.panel.orderFrontRegardless() }
+      } else if self.engaged {
+        self.engaged = false
+        self.panel.orderOut(nil)
+      }
     }
+    attention.start(desk, voice)
   }
   @objc private func sleeping() {
     if voice.listening || voice.conversation {
@@ -245,19 +259,22 @@ final class App: NSObject, NSApplicationDelegate {
     return true
   }
   func show() {
-
+    if !attention.presentationEnabled {
+      attention.presentationEnabled = true
+      registerMute()
+      attention.update(force: true)
+    }
     panel.makeKeyAndOrderFront(nil)
   }
   @objc func toggle() {
     if panel.isVisible {
       voice.stopConversation()
       voice.hush()
-      attention.cancel()
+      attention.dismissRequest()
       voice.end()
       panel.orderOut(nil)
     } else {
-
-      panel.makeKeyAndOrderFront(nil)
+      show()
     }
   }
 }

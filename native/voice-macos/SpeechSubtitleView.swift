@@ -592,6 +592,10 @@ struct VoicePanel: View {
     desk.book.folder.isEmpty ? "" : URL(fileURLWithPath: desk.book.folder).lastPathComponent
   }
   var status: String {
+    if attention.requesting {
+      if voice.listening { return "Listening" }
+      return voice.muted ? "Needs you · Muted" : "Needs you"
+    }
     if let operation = voice.operation { return operation }
     if voice.thinking {
       if voice.session.lastModel == .hosted { return voice.compiling ? "Luna reviewing" : "Thinking with Luna" }
@@ -603,7 +607,7 @@ struct VoicePanel: View {
     if voice.collecting { return "Taking notes" }
     if attention.sending { return "Sending" }
     if voice.listening { return "Listening" }
-    if voice.conversation { return "Speaking" }
+    if voice.conversation { return voice.inputID == nil ? "Working" : "Your turn" }
     if voice.paused { return "Resume" }
     if voice.muted { return "Unmute and talk" }
     if !attention.agents.isEmpty { return "Needs you" }
@@ -624,10 +628,27 @@ struct VoicePanel: View {
     return ""
   }
   func toggleVoice() {
-    if active || attention.answering != nil {
+    if attention.requesting {
+      if voice.listening || voice.speaking {
+        voice.hush()
+        attention.cancel()
+      }
+      else if let job = desk.book.jobs.first(where: { $0.id == attention.requestedJob }) { attention.ask(job) }
+      else if let agent = attention.requestedAgent { attention.readAgent(agent, listen: true) }
+      return
+    }
+    if voice.conversation {
+      voice.stopConversation()
+      voice.hush()
+      return
+    }
+    if active {
       voice.mute()
       return
     }
+    startInput(keyboard: false)
+  }
+  private func startInput(keyboard: Bool) {
     if provider.usesCloud && !cloudAllowed {
       settings = true
       return
@@ -636,7 +657,7 @@ struct VoicePanel: View {
     voice.conducting = true
     voice.mode = provider
     voice.continuous = true
-    voice.startConversation(desk)
+    voice.startConversation(desk, keyboard: keyboard)
   }
   private var controls: some View {
     HStack(spacing: 0) {
@@ -666,15 +687,22 @@ struct VoicePanel: View {
             : provider.usesCloud
               ? "Start continuous conversation. GPT Luna receives transcripts and uses quota."
               : "Start continuous listening with " + provider.rawValue)
-      Button {
-        historyOpen.toggle()
-        if historyOpen { activityOpen = false }
-      } label: {
-        Image(systemName: historyOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
-          .frame(width: 34, height: 32)
-      }.buttonStyle(.plain)
-        .help(historyOpen ? "Close conversation" : "Browse conversation and tasks")
-        .accessibilityLabel(historyOpen ? "Close conversation" : "Open conversation")
+      if !active && !attention.requesting {
+        Button { startInput(keyboard: true) } label: {
+          Image(systemName: "keyboard").frame(width: 32, height: 32)
+        }.buttonStyle(.plain).help("Start by typing").accessibilityLabel("Start by typing")
+      }
+      if !attention.requesting {
+        Button {
+          historyOpen.toggle()
+          if historyOpen { activityOpen = false }
+        } label: {
+          Image(systemName: historyOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+            .frame(width: 34, height: 32)
+        }.buttonStyle(.plain)
+          .help(historyOpen ? "Close conversation" : "Browse conversation and tasks")
+          .accessibilityLabel(historyOpen ? "Close conversation" : "Open conversation")
+      }
       Button {
         settings = true
       } label: {
@@ -703,7 +731,7 @@ struct VoicePanel: View {
     }
   }
   var body: some View {
-    if details {
+    if details && !attention.requesting {
       SpeechSubtitleView(
         desk: desk, voice: voice, attention: attention, resize: resize,
         backToVoice: { details = false }, expanded: true
@@ -713,22 +741,29 @@ struct VoicePanel: View {
     } else {
       VStack(spacing: 0) {
         controls
-        if showActivity {
+        if attention.requesting || voice.conversation {
+          SpeechSubtitlePrompt(voice: voice, attention: attention,
+            job: desk.book.jobs.first { $0.id == attention.requestedJob },
+            agent: attention.requestedAgent, turn: voice.inputID,
+            lastInput: desk.interactions.last(where: { $0.role == "user" })?.text)
+            .id(voice.inputID?.uuidString ?? attention.requestedJob?.uuidString ?? attention.requestedAgent?.id)
+        }
+        if showActivity && !attention.requesting {
           SpeechSubtitleActivity(attention: attention, activity: attention.activity,
             voice: voice, project: projectName, expanded: $activityOpen)
         }
-        if historyOpen {
+        if historyOpen && !attention.requesting {
           SpeechSubtitleHistory(desk: desk, voice: voice, attention: attention)
         }
         shareControl
-        if !historyOpen && (transcript || (showActivity && voice.reviewed != nil)) && !caption.isEmpty {
+        if !attention.requesting && !voice.conversation && !historyOpen && (transcript || (showActivity && voice.reviewed != nil)) && !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 17).padding(.vertical, 13)
         }
       }
-      .frame(width: historyOpen ? 460 : showActivity ? 360 : (transcript && !caption.isEmpty ? 350 : (active ? 230 : 182)))
+      .frame(width: historyOpen ? 460 : attention.requesting || voice.conversation ? 400 : showActivity ? 360 : (transcript && !caption.isEmpty ? 350 : (active ? 230 : 214)))
       .onChange(of: activityOpen) { _, open in
         if open { historyOpen = false }
       }
@@ -750,13 +785,16 @@ struct VoicePanel: View {
         if voice.pending != nil {
           Button("Cancel Codex task") { voice.cancelWork() }
         }
-        if active { Button("Mute microphone and end voice") { toggleVoice() } }
+        if active { Button("Mute microphone and end voice") { voice.mute() } }
         if !desk.book.jobs.isEmpty {
           let completed = desk.book.jobs.filter { $0.phase == .finished }.count
           let tokens = desk.book.jobs.compactMap(\.tokens).reduce(0, +)
           Text("Codex · \(completed) done · \(tokens) reported tokens")
         }
+        if voice.muted { Button("Resume spoken alerts") { voice.resumeAlerts() } }
         Toggle("Announce blockers", isOn: $attention.alerts)
+        Toggle("Listen after alerts • anyone nearby can approve", isOn: $attention.auto)
+          .disabled(!attention.alerts)
         Button("History and manual controls") {
           voice.conducting = false
           details = true

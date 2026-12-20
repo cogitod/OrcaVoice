@@ -49,6 +49,7 @@ final class Voice: NSObject, ObservableObject {
       if dialogue == nil { UserDefaults.standard.set(muted, forKey: "voiceMuted") }
     }
   }
+  func resumeAlerts() { muted = false }
   func mute() {
     muted = true
     stopConversation()
@@ -171,7 +172,48 @@ final class Voice: NSObject, ObservableObject {
   private var choices: [AgentFeed.Agent] = []
   private var inventoryPages = ArraySlice<String>()
   private var page = 0
-  private var turn = UUID()
+  private var turn = UUID() {
+    didSet {
+      panelReply = nil
+      decisionTicket = nil
+      panelQuestion = nil
+      inputID = nil
+    }
+  }
+  @Published private(set) var inputID: UUID?
+  @Published private(set) var keyboardInput = false
+  private var panelReply: ((String) -> Void)?
+  private(set) var panelQuestion: String?
+  private(set) var decisionTicket: Challenge?
+
+  var panelConfirmation: String? {
+    if let decisionTicket { return decisionTicket.phrase }
+    guard reviewed != nil else { return nil }
+    if let pendingAction { return pendingAction.confirmation }
+    if stopping != nil { return "confirm stop worker" }
+    if route != nil || ownerAction != nil || workspaceRequest != nil { return "yes" }
+    return "orca send"
+  }
+
+  func typeInstead(_ id: UUID) {
+    guard inputID == id, conversation, !keyboardInput else { return }
+    keyboardInput = true
+    hush()
+  }
+
+  func resumeInput(_ id: UUID) {
+    guard inputID == id, conversation, let panelReply, !listening, !speaking else { return }
+    keyboardInput = false
+    prompt("", completion: panelReply)
+  }
+
+  func respond(_ text: String, to id: UUID) {
+    let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard inputID == id, conversation, let panelReply, !words.isEmpty,
+      reviewed == nil || (!speaking && !interrupted) else { return }
+    hush()
+    panelReply(words)
+  }
   private var updates: [String] = []
   private var capturing = false
   @Published private(set) var waitingForChat = false
@@ -207,7 +249,7 @@ final class Voice: NSObject, ObservableObject {
   private var connected = false
   private var interruptOnly = false
   private func monitorDispatch() {
-    guard dialogue == nil else { return }
+    guard dialogue == nil, !keyboardInput else { return }
     interruptOnly = true
     if listening { end() }
     toggle()
@@ -316,8 +358,9 @@ final class Voice: NSObject, ObservableObject {
     }
   }
 
-  func startConversation(_ desk: Desk) {
+  func startConversation(_ desk: Desk, keyboard: Bool = false) {
     guard !busy, !conversation, attention?.sending != true else { return }
+    keyboardInput = keyboard
     paused = false
     speechTurn = SpeechTurn()
     retriedCapture = false
@@ -340,7 +383,7 @@ final class Voice: NSObject, ObservableObject {
         [weak self] _ in self?.mute()
       }
     }
-    muted = false
+    if !keyboard { muted = false }
     activeDesk = desk
     if conducting {
       if mode == .local && dialogue == nil { conversationEngine.prepareLocal() }
@@ -419,6 +462,7 @@ final class Voice: NSObject, ObservableObject {
     collecting = false
     effort = .medium
     conversation = false
+    keyboardInput = false
     pending = nil
     target = nil
     reviewed = nil
@@ -473,14 +517,17 @@ final class Voice: NSObject, ObservableObject {
       return
     }
     let ticket = Challenge(id: job.id)
+    var approval: Challenge?
     var question = URL(fileURLWithPath: job.folder).lastPathComponent + ". " + decision.detail
     switch decision {
     case .edit:
+      approval = ticket
       question += " Allow one workspace write turn? Say " + ticket.phrase
     case .question:
       question += " Speak a read only answer"
     }
-    listen(question + ", or say Orca reject or end voice.", desk) { [weak self] words, command in
+    listen(question + ", or say Orca reject or end voice.", desk,
+      decision: approval, question: approval == nil ? decision.detail : nil) { [weak self] words, command in
       guard let self else { return }
       if ["stop", "cancel"].contains(command) {
         self.stopConversation()
@@ -543,7 +590,7 @@ final class Voice: NSObject, ObservableObject {
     }
   }
 
-  private func listen(_ spoken: String, _ desk: Desk, receive: @escaping (String, String) -> Void) {
+  private func listen(_ spoken: String, _ desk: Desk, decision: Challenge? = nil, question: String? = nil, receive: @escaping (String, String) -> Void) {
     let token = UUID()
     turn = token
     operation = nil
@@ -554,7 +601,7 @@ final class Voice: NSObject, ObservableObject {
     }
     capturing = reviewed == nil && pending == nil
     let ask: Dialogue = dialogue ?? self.prompt
-    ask(spoken) { [weak self] words in
+    let accept: (String) -> Void = { [weak self] words in
       guard let self, self.conversation, self.turn == token else { return }
       self.turn = UUID()
       self.capturing = false
@@ -581,6 +628,18 @@ final class Voice: NSObject, ObservableObject {
       self.noteMentions(words)
       self.session.route(nil, "Local input handling")
       receive(words, command)
+    }
+    decisionTicket = decision
+    panelQuestion = question
+    panelReply = accept
+    inputID = token
+    if keyboardInput {
+      interrupted = false
+      if !muted && !spoken.isEmpty && dialogue == nil && spoken != "I'm listening." {
+        speak(spoken)
+      }
+    } else {
+      ask(spoken, accept)
     }
   }
 
@@ -1694,7 +1753,7 @@ final class Voice: NSObject, ObservableObject {
     let u = SpeechSettings.current.utterance(text)
     promptUtterance = u
     playPrompt(u)
-    if conducting && conversation && !listening { toggle() }
+    if conducting && conversation && !listening && !keyboardInput { toggle() }
   }
   private func playPrompt(_ utterance: AVSpeechUtterance) {
     speaker.speak(utterance) { [weak self] ok in

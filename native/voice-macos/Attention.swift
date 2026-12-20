@@ -220,9 +220,53 @@ final class Attention: ObservableObject {
   @Published var alerts = (UserDefaults.standard.object(forKey: "blockAlerts") as? Bool) ?? true {
     didSet {
       UserDefaults.standard.set(alerts, forKey: "blockAlerts")
-      if !alerts { cancel() }
+      if !alerts && requesting { dismissRequest() }
     }
   }
+  @Published var requestedJob: UUID?
+  @Published var requestedAgent: AgentFeed.Agent?
+  var requesting: Bool { requestedJob != nil || requestedAgent != nil }
+  var presentationEnabled = true
+
+  func dismissRequest() {
+    requestedJob = nil
+    requestedAgent = nil
+    cancel()
+    voice?.hush()
+  }
+
+  func manualChallenge(_ job: Job) {
+    guard requestedJob == job.id, case .edit = Decision(job.answer) else { return }
+    cancel()
+    voice?.hush()
+    challenge = Challenge(id: job.id)
+  }
+
+  func acknowledge(_ agent: AgentFeed.Agent, words: String) {
+    guard requestedAgent?.id == agent.id else { return }
+    switch words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?")) {
+    case "later", "dismiss", "got it": dismissRequest()
+    case "repeat": readAgent(agent)
+    default: break
+    }
+  }
+
+  func readAgent(_ agent: AgentFeed.Agent, listen: Bool = false) {
+    guard requestedAgent?.id == agent.id, let voice else { return }
+    voice.hush()
+    let line = agent.label + ". " + VoiceBrief.compact(agent.lastAssistantMessage ?? "Review in Orca.", 160)
+    if listen {
+      voice.prompt(line + ". Say dismiss or repeat.") { [weak self] words in
+        self?.acknowledge(agent, words: words)
+      }
+    } else { voice.speak(line) }
+  }
+
+  func answer(_ job: Job, _ words: String?) {
+    guard job.id == requestedJob, voice?.conversation != true else { return }
+    finish(job.id, words)
+  }
+
   private var announced = Set<String>()
   private var local = Set<UUID>()
   private var polling = false
@@ -279,6 +323,18 @@ final class Attention: ObservableObject {
               voice.observe(feed, desk) { self.announced.insert($0) }
             }
             self.sessions = feed.result.agents
+            if !self.unavailable {
+              for agent in feed.blocked where !voice.conversation {
+                if let old = self.agents.first(where: { $0.id == agent.id }),
+                  old.lastAssistantMessage != agent.lastAssistantMessage {
+                  self.announced.remove(agent.id)
+                }
+              }
+              if let current = self.requestedAgent,
+                !feed.blocked.contains(where: {
+                  $0.id == current.id && $0.lastAssistantMessage == current.lastAssistantMessage
+                }) { self.dismissRequest() }
+            }
             self.agents = feed.blocked
             self.announced.formIntersection(Set(self.agents.map(\.id)))
           }
@@ -286,24 +342,31 @@ final class Attention: ObservableObject {
       }
     }
     tick += 1
-    if let challenge, challenge.deadline < Date() || !voice.busy { cancel() }
-    guard alerts, !voice.muted, !voice.conversation, !voice.busy, answering == nil else { return }
-    if let job = desk.book.jobs.last(where: { $0.phase == .blocked }), !local.contains(job.id) {
+    if let challenge, challenge.deadline < Date() || (answering != nil && !voice.busy) { cancel() }
+    if let requestedJob, !desk.book.jobs.contains(where: {
+      $0.id == requestedJob && $0.phase == .blocked
+    }) { dismissRequest() }
+    guard alerts, presentationEnabled, !requesting, !voice.conversation,
+      !voice.busy, answering == nil else { return }
+    if let job = desk.book.jobs.last(where: {
+      $0.phase == .blocked && !local.contains($0.id) && Decision($0.answer) != nil
+    }) {
+      requestedJob = job.id
       local.insert(job.id)
+      guard !voice.muted else { return }
       if auto {
         ask(job)
       } else {
         voice.speak(
           "Blocked in " + URL(fileURLWithPath: job.folder).lastPathComponent + ". "
-            + (Decision(job.answer)?.detail ?? "") + ". Choose Reply in Orca Voice.")
+            + (Decision(job.answer)?.detail ?? "") + ". Tap Speak to answer.")
       }
       return
     }
-    if let agent = agents.first(where: { !announced.contains($0.id) }) {
+    if !unavailable, let agent = agents.first(where: { !announced.contains($0.id) }) {
+      requestedAgent = agent
       announced.insert(agent.id)
-      voice.speak(
-        "Orca needs input. " + agent.label
-          + ". Open that session in Orca and review its pending request.")
+      if !voice.muted { readAgent(agent, listen: auto) }
     }
   }
   func ask(_ job: Job) {
@@ -341,7 +404,9 @@ final class Attention: ObservableObject {
   }
   func finish(_ id: UUID, _ words: String?) {
     let approved = desk?.resolve(id, reply: words, approval: challenge) ?? false
+    if approved && requestedJob == id { requestedJob = nil }
     cancel()
+    guard voice?.muted == false else { return }
     voice?.speak(
       approved
         ? (words == nil ? "Cancelled." : "Continuing in Orca Voice.")

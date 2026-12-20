@@ -60,8 +60,13 @@ import SwiftUI
     reviewing.startConversation(desk)
     reviewResponse?("Ask Store to fix checkout")
     reviewing.listening = true
+    let request = Attention()
+    let task = Job(folder: "/Projects/Store", request: "Verify checkout", edit: false,
+      phase: .blocked, answer: "NEED_INPUT: Should the mobile checkout test include guest orders?")
+    desk.book.jobs.append(task)
+    request.requestedJob = task.id
     let content = VStack(alignment: .center, spacing: 20) {
-      VoicePanel(desk: desk, voice: voice, attention: attention)
+      VoicePanel(desk: desk, voice: voice, attention: request)
       HStack(alignment: .top, spacing: 20) {
         VoicePanel(desk: desk, voice: live, attention: attention, activityOpen: true)
         VoicePanel(desk: desk, voice: reviewing, attention: attention, historyOpen: true)
