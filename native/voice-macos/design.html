@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Orca Voice • Engineering report</title>
+  <style>
+    body {
+      max-width: 750px;
+      margin: 6vh auto;
+      padding: 0 6% 5vh;
+      font: 17px/1.6 system-ui;
+      color: #171717;
+      background: #fff;
+    }
+    h1,
+    h2 {
+      line-height: 1.12;
+      letter-spacing: -0.04em;
+    }
+    h1 {
+      font-size: clamp(44px, 7vw, 68px);
+      margin: 24px 0;
+    }
+    h2 {
+      margin-top: 40px;
+      font-weight: 550;
+    }
+    header,
+    footer {
+      border-bottom: 1px solid #e5e5e5;
+      display: flex;
+      justify-content: space-between;
+      padding: 14px 0;
+      font-size: 14px;
+    }
+    header span,
+    footer {
+      color: #696969;
+    }
+    p:first-of-type {
+      font-size: 1.1em;
+    }
+    td,
+    th {
+      padding: 12px 12px 12px 0;
+      vertical-align: top;
+      border-bottom: 1px solid #e5e5e5;
+      text-align: left;
+    }
+    table {
+      border-collapse: collapse;
+    }
+    th {
+      width: 27%;
+    }
+    a {
+      color: inherit;
+    }
+    blockquote {
+      margin: 26px 0;
+      padding: 8px 24px;
+      border-left: 3px solid #171717;
+    }
+    tr,
+    h2 {
+      break-inside: avoid;
+    }
+    h2 {
+      break-after: avoid;
+    }
+  </style>
+  <header><b>Orca Voice</b><span>Engineering report · Voice branch</span></header>
+  <h1>Managing Orca by voice</h1>
+  <p>
+    One floating control starts a conversation. Orca listens to fragmented instructions, asks about
+    missing details, and reads back an exact proposal. The user decides when work starts.
+  </p>
+  <h2>What failed in build 8</h2>
+  <p>
+    In a Mac speaker-to-microphone test, “List tasks” appeared twice as a partial transcript and
+    never became a command. “What are my tasks?” reached Breathe and returned “No voice tasks.”
+    “Orca stop” was heard as “Or can stop.” Short utterances and interruptions need independent
+    verification.
+  </p>
+  <h2>Responsibilities</h2>
+  <table>
+    <tr>
+      <th>Audio</th>
+      <td>
+        Use local Parakeet, Silero speech detection, echo cancellation and interruptible synthesis.
+        Keep finalized words separate from tentative text. Do not store recordings.
+      </td>
+    </tr>
+    <tr>
+      <th>Conversation</th>
+      <td>
+        Use local Qwen or explicitly selected ChatGPT. Consolidate fragments into objectives,
+        constraints and checks. Latest corrections win. A model outage must never switch providers.
+      </td>
+    </tr>
+    <tr>
+      <th>BreatheMCP</th>
+      <td>
+        Restore the current topic, retain scoped summaries, and link authorized work to receipts and
+        evidence. Keep local and hosted sessions separate. The raw local journal supports recovery
+        from summary loss.
+      </td>
+    </tr>
+    <tr>
+      <th>Orca desktop</th>
+      <td>
+        Resolve exact agents, room membership and pending decisions. Address sessions by stable ID.
+        Verify the receiving turn by request ID. Keep sign-ins, native permissions and production
+        approval with the human.
+      </td>
+    </tr>
+    <tr>
+      <th>AetherCloud</th>
+      <td>
+        Coordinate cross-project assignments. Send each worker only relevant instructions and return
+        a separate result for each project.
+      </td>
+    </tr>
+  </table>
+  <h2>A conversation across two projects</h2>
+  <blockquote>
+    “Hold production. Keep the OneTake design. Actually, navigation can change. Have PartWise run
+    tests and report back.”
+  </blockquote>
+  <p>
+    The readback names AetherCloud, the navigation exception, the PartWise test request and the
+    production hold. A correction invalidates the pending confirmation. After confirmation, an
+    accepted message, an answered turn and verified work are reported separately.
+  </p>
+  <h2>Recovery and acceptance criteria</h2>
+  <p>
+    Resume after restart without restoring approval. Recheck recipients before sending. Preserve
+    accepted recipients on partial delivery and stop on uncertainty. Never attribute an unrelated
+    chat update to a pending request.
+  </p>
+  <p>
+    Targets include 100 consecutive turns, playback interruption within 500 ms, no unintended
+    execution or duplicate sends, and no coding work during brainstorming. A simulated dialogue,
+    synthetic audio and live human use measure different things. Report each separately.
+  </p>
+  <h2>Seven-day evaluation</h2>
+  <p>
+    Keep a private note of voluntary starts, hands-free decisions, time saved and tasks covered in
+    paired trials with Skydive. Reserve generic desktop automation for Skydive. Freeze new feature
+    development if it covers at least 90% equally well, including recipient and authorization
+    safeguards. Collect no new telemetry.
+  </p>
+  <footer>
+    <a href="https://orca.dev/docs/cli/reference">Orca CLI</a
+    ><a href="https://orca.dev/docs/bots">Bot decisions</a
+    ><a href="https://developer.apple.com/videos/play/wwdc2019/510/">Audio processing</a
+    ><a href="https://docs.livekit.io/agents/logic/turns/">Turn detection</a>
+  </footer>
+</html>
