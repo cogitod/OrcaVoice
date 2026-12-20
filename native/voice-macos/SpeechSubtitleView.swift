@@ -7,6 +7,7 @@ struct SpeechSubtitleView: View {
   @ObservedObject var voice: Voice
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
+  var backToVoice: (() -> Void)? = nil
   @StateObject var versions = Versions()
   @State var expanded = false
   @State var recent = false
@@ -301,6 +302,9 @@ struct SpeechSubtitleView: View {
           .leading, 52
         ).allowsHitTesting(false)
       }.frame(maxWidth: .infinity)
+      if let backToVoice, !voice.conversation && !voice.listening {
+        BarButton("Back", action: backToVoice)
+      }
       if !voice.conversation && !voice.listening && attention.answering == nil { targetMenu }
       if voice.conversation {
         if let current {
@@ -316,7 +320,8 @@ struct SpeechSubtitleView: View {
         BarButton("Stop", style: .stop) { voice.end() }
       } else {
         if let current { BarButton("Stop", style: .stop) { desk.stop(current.id) } }
-        if current == nil && attention.answering == nil && !attention.sending {
+        if backToVoice == nil && current == nil && attention.answering == nil && !attention.sending
+        {
           Menu {
             ForEach(ConversationMode.allCases, id: \.self) { choice in
               Button(choice.rawValue) {
@@ -562,5 +567,117 @@ extension SpeechSubtitleView {
         }.frame(height: expandedCard == nil ? CGFloat(cards.count * 79) : 240)
       }
     }.buttonStyle(.plain)
+  }
+}
+
+struct VoicePanel: View {
+  @ObservedObject var desk: Desk
+  @ObservedObject var voice: Voice
+  @ObservedObject var attention: Attention
+  var resize: (CGSize) -> Void = { _ in }
+  @State private var details = false
+  @AppStorage("localConductor") private var local = false
+
+  var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
+  var status: String {
+    if voice.reviewed != nil { return "Confirm" }
+    if voice.thinking { return "Thinking" }
+    if attention.sending { return "Sending" }
+    if voice.listening { return "Listening" }
+    if voice.conversation { return "Speaking" }
+    if !attention.agents.isEmpty { return "Needs you" }
+    return "Talk to Orca"
+  }
+  var caption: String {
+    if !desk.warning.isEmpty { return desk.warning }
+    if !voice.notice.isEmpty { return voice.notice }
+    if !voice.partial.isEmpty { return voice.partial }
+    if voice.conversation { return voice.cue }
+    return ""
+  }
+  func toggleVoice() {
+    if active || attention.answering != nil {
+      voice.stopConversation()
+      attention.cancel()
+      voice.hush()
+      voice.end()
+      return
+    }
+    voice.hush()
+    voice.conducting = true
+    voice.mode = local ? .local : .hosted
+    voice.continuous = true
+    voice.startConversation(desk)
+  }
+  var body: some View {
+    if details {
+      SpeechSubtitleView(
+        desk: desk, voice: voice, attention: attention, resize: resize,
+        backToVoice: { details = false }, expanded: true
+      )
+
+      .contextMenu { Button("Back to Orca Voice") { details = false } }
+    } else {
+      VStack(spacing: 0) {
+        Button(action: toggleVoice) {
+          HStack(spacing: 9) {
+            VoiceOrb(mode: voice.listening ? .listening : .idle, size: 34)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(status).font(.system(size: 13, weight: .semibold))
+              if !active {
+                Text(local ? "On this Mac" : "ChatGPT · Luna").font(.caption2).foregroundStyle(
+                  .secondary)
+              }
+            }
+            Spacer(minLength: 0)
+            VoiceWave(active: voice.listening).frame(width: active ? 94 : 44, height: 30)
+            if active { Image(systemName: "stop.fill").font(.caption) }
+          }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+          .accessibilityLabel(active ? "Stop voice" : "Talk to Orca")
+          .help(
+            active
+              ? "Stop listening and speaking"
+              : "Start continuous conversation. "
+                + (local
+                  ? "Uses local Qwen." : "ChatGPT receives speech transcripts and uses quota."))
+        if !caption.isEmpty {
+          Divider().padding(.horizontal, 14)
+          Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 17).padding(.vertical, 13)
+        }
+      }
+      .frame(width: active || !caption.isEmpty ? 350 : 240)
+      .foregroundStyle(Theme.Colors.textPrimary)
+      .background(Theme.Colors.surface)
+      .clipShape(RoundedRectangle(cornerRadius: 24))
+      .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.16)))
+      .overlay(alignment: .top) { WindowDragHandle().frame(width: 70, height: 8) }
+      .preferredColorScheme(.dark).fixedSize()
+      .contextMenu {
+        Toggle("Use local Qwen", isOn: $local).disabled(active)
+        Toggle("Announce blockers", isOn: $attention.alerts)
+        Button("History and manual controls") {
+          voice.conducting = false
+          details = true
+        }.disabled(active)
+        Button("Quit Orca Voice") {
+          voice.stopConversation()
+          NSApp.terminate(nil)
+        }
+        .disabled(attention.sending || desk.book.jobs.contains { $0.phase == .running })
+      }
+      .background(
+        GeometryReader { proxy in
+          Color.clear.onChange(of: proxy.size, initial: true) { _, value in
+            DispatchQueue.main.async { resize(value) }
+          }
+        }
+      )
+      .onAppear {
+        desk.finished = { job in _ = voice.continueConversation(job, desk) }
+      }
+    }
   }
 }

@@ -3,6 +3,13 @@ import Speech
 
 final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   @Published private(set) var conversation = false
+  @Published var conducting = false
+  private(set) var route: Conductor.Route?
+  private var following: [String: AgentFeed.Agent] = [:]
+  private var workspaceRequest: WorkspaceRequest?
+  private var pendingBrief = ""
+  private var priorDraft = ""
+  private var priorNote: ConversationNote?
   let conversationEngine = ConversationEngine()
   @Published var continuous = false
   @Published var mode: ConversationMode = .capture
@@ -11,6 +18,8 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   private var effort: WorkEffort = .medium
   private var pending: UUID?
   private var project = ""
+  private weak var activeDesk: Desk?
+  private var previousRecipients: [String] = []
   typealias Dialogue = (String, @escaping (String) -> Void) -> Void
   private let dialogue: Dialogue?
   weak var attention: Attention?
@@ -43,13 +52,24 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   }
   func startConversation(_ desk: Desk) {
     guard !busy, !conversation, attention?.sending != true else { return }
-    project = desk.book.folder
+    if conducting {
+      activeDesk = desk
+      desk.book.voiceBuffer = "orca-voice:" + mode.rawValue
+    }
+    project = desk.book.buffer
     conversation = true
+    if conducting {
+      nextTurn("I'm listening.", desk)
+      return
+    }
     nextTurn(
       "Say Orca bots to choose a chat, or dictate your thoughts. Say Orca review when ready.", desk)
   }
   func stopConversation() {
     guard conversation else { return }
+    activeDesk?.book.voiceBuffer = nil
+    activeDesk = nil
+    previousRecipients = []
     resumeChat()
     conversationEngine.cancel()
     thinking = false
@@ -60,6 +80,10 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     target = nil
     reviewed = nil
     choices = []
+    workspaceRequest = nil
+    route = nil
+    pendingBrief = ""
+    following = [:]
     updates = []
     cue = ""
     turn = UUID()
@@ -68,7 +92,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   func continueConversation(_ job: Job, _ desk: Desk) -> Bool {
     guard conversation, job.id == pending else { return false }
     pending = nil
-    guard desk.book.folder == project else {
+    guard desk.book.buffer == project else {
       stopConversation()
       return false
     }
@@ -129,6 +153,17 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       updates.append(agent.label + " needs you. Review in Orca.")
       announced(agent.id)
     }
+    for fresh in feed.result.agents {
+      guard let address = fresh.orcaSessionId, let old = following[address], old.id == fresh.id,
+        old.workspace == fresh.workspace, old.title == fresh.title, old.repo == fresh.repo
+      else { continue }
+      if fresh.state == "done", let text = fresh.lastAssistantMessage,
+        text != old.lastAssistantMessage || old.state == "working"
+      {
+        updates.append(fresh.label + ". " + VoiceBrief.compact(text, 440))
+      }
+      following[address] = fresh
+    }
     if let old = target,
       let fresh = feed.result.agents.first(where: {
         $0.id == old.id && $0.orcaSessionId == old.orcaSessionId && $0.workspace == old.workspace
@@ -167,7 +202,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       let command = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
       guard
         !["", "end voice", "orca stop", "stop listening", "end conversation"].contains(command),
-        self.project == desk.book.folder
+        self.project == desk.book.buffer
       else {
         self.stopConversation()
         return
@@ -205,7 +240,108 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   private func handle(_ words: String, _ command: String, _ desk: Desk) {
     let raw = desk.book.draft
     let snapshot = reviewed
+    let approvedRoute = route
+    let workspace = workspaceRequest
+    workspaceRequest = nil
     reviewed = nil
+    route = nil
+    if conducting {
+      if let workspace, ["yes", "go ahead", "open it", "start it"].contains(command) {
+        guard snapshot == raw,
+          desk.record("authorized", workspace.description, target: workspace.name)
+        else {
+          nextTurn("The request changed. Nothing started.", desk)
+          return
+        }
+        let ticket = turn
+        let folder = project
+        cue = "Contacting Orca…"
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = workspace.perform()
+          DispatchQueue.main.async {
+            if desk.book.drafts[folder] == raw && result.hasPrefix("Orca accepted") {
+              desk.book.drafts[folder] = ""
+              desk.book.notes?[folder] = nil
+            }
+            guard self.conversation, self.turn == ticket else { return }
+            self.nextTurn(result, desk)
+          }
+        }
+        return
+      }
+      if let approvedRoute,
+        ["yes", "send", "send it", "go ahead", "orca send", "yes send it", "yes, send it"].contains(
+          command)
+      {
+        guard snapshot == raw, !raw.isEmpty, !compiled.isEmpty, let attention else {
+          nextTurn("The draft changed. Please review it again.", desk)
+          return
+        }
+        let brief = compiled
+        compiled = ""
+        let ticket = turn
+        guard desk.record("authorized", brief, target: approvedRoute.label) else {
+          stopConversation()
+          return
+        }
+        cue = "Sending to " + approvedRoute.label
+        attention.deliver(approvedRoute, brief: brief, desk: desk) { [weak self] chats, message in
+          guard let self, self.conversation, self.turn == ticket else { return }
+          if chats.count == approvedRoute.chats.count {
+            self.previousRecipients = approvedRoute.names
+          }
+          for chat in chats {
+            if let address = chat.orcaSessionId { self.following[address] = chat }
+          }
+          self.nextTurn(message, desk)
+        }
+        return
+      }
+      if (workspace != nil || approvedRoute != nil)
+        && ["no", "no thanks", "don't send", "reject"].contains(command)
+      {
+        compiled = ""
+        pendingBrief = ""
+        nextTurn("Nothing sent. What would you like to change?", desk)
+        return
+      }
+      if ["yes", "send", "send it", "go ahead", "orca send"].contains(command) {
+        nextTurn("There's no current proposal. What should I do?", desk)
+        return
+      }
+      if answer(command, desk) { return }
+      if ["start over", "clear draft", "new topic"].contains(command) {
+        desk.book.draft = ""
+        pendingBrief = ""
+        previousRecipients = []
+        nextTurn("Ready.", desk)
+        return
+      }
+      if !pendingBrief.isEmpty, let directory = attention?.directory {
+        let name = command.replacingOccurrences(
+          of: "session ", with: "session:", options: .anchored)
+        if let found = try? directory.resolve([name]) {
+          propose(found, pendingBrief, desk)
+          return
+        }
+      }
+      if !["orca reply", "orca undo", "scratch that", "orca scratch that", "orca recent"].contains(
+        command)
+      {
+        priorDraft = raw
+        priorNote = desk.book.notes?[project]
+        pendingBrief = ""
+        if VoiceBrief.lines(raw).last != words {
+          desk.book.draft = raw.isEmpty ? words : raw + "\n" + words
+        }
+        guard desk.warning.isEmpty else {
+          stopConversation()
+          return
+        }
+        if mode == .capture { nextTurn("", desk) } else { infer(.brainstorm, desk) }
+        return
+      }
+    }
     switch command {
     case "stop", "cancel": stopConversation()
     case "orca bots":
@@ -246,10 +382,13 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       let answer =
         target?.lastAssistantMessage
         ?? (target == nil
-          ? desk.book.jobs.first { $0.folder == project && $0.phase == .finished }?.answer : nil)
+          ? desk.book.jobs.first { $0.folder == desk.book.folder && $0.phase == .finished }?.answer
+          : nil)
       nextTurn(VoiceBrief.compact(answer ?? "No recent reply.", 500), desk)
     case "orca reply":
-      if let job = desk.book.jobs.last(where: { $0.folder == project && $0.phase == .blocked }) {
+      if let job = desk.book.jobs.last(where: {
+        $0.folder == desk.book.folder && $0.phase == .blocked
+      }) {
         decide(job, desk)
       } else {
         nextTurn("No local question. External approvals stay in Orca.", desk)
@@ -332,6 +471,106 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
   }
 
+  private func answer(_ topic: String, _ desk: Desk) -> Bool {
+    if let directory = attention?.directory, let result = directory.answer(topic) {
+      nextTurn(attention?.unavailable == true ? "Orca's session list is incomplete." : result, desk)
+      return true
+    }
+    guard
+      [
+        "projects", "listprojects", "whatprojectsdoihave", "workspaces", "worktrees",
+        "listworkspaces", "listworktrees", "runs", "listruns",
+      ].contains(Conductor.key(topic))
+    else { return false }
+    let ticket = turn
+    cue = "Checking Orca…"
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = Conductor.inventory(topic)
+      DispatchQueue.main.async {
+        guard self.conversation, self.turn == ticket else { return }
+        self.nextTurn(result ?? "I couldn't read that list.", desk)
+      }
+    }
+    return true
+  }
+
+  private func propose(_ destination: Conductor.Route, _ brief: String, _ desk: Desk) {
+    pendingBrief = ""
+    route = destination
+    compiled = brief
+    reviewed = desk.book.draft
+    let intro = destination.chats.count > 1 ? "Send separately to " : "Send to "
+    nextTurn(intro + destination.label + "? " + brief + " Say yes or no.", desk)
+  }
+
+  private func translate(_ result: ConversationResult, _ desk: Desk) -> Bool {
+    guard conducting, let action = result.action else { return false }
+    if ["status", "attention", "bots", "groups", "sessions", "projects", "workspaces", "runs"]
+      .contains(action)
+    {
+      desk.book.draft = priorDraft
+      desk.book.notes?[project] = priorNote
+      return answer(action, desk)
+    }
+    if ["open", "launch"].contains(action) {
+      guard let name = result.recipients?.first, result.recipients?.count == 1,
+        result.clarification.isEmpty
+      else {
+        nextTurn("Which workspace?", desk)
+        return true
+      }
+      let ticket = turn
+      cue = "Finding the workspace…"
+      DispatchQueue.global(qos: .userInitiated).async {
+        let found = WorkspaceRequest.lookup(
+          name, launch: action == "launch", task: action == "launch" ? result.intent : "")
+        DispatchQueue.main.async {
+          guard self.conversation, self.turn == ticket else { return }
+          guard let found else {
+            self.nextTurn(
+              "I couldn't identify a unique local workspace. Ask for the workspace list.", desk)
+            return
+          }
+          self.workspaceRequest = found
+          self.reviewed = desk.book.draft
+          self.nextTurn(found.description + " Say yes or no.", desk)
+        }
+      }
+      return true
+    }
+    if action == "read", let directory = attention?.directory {
+      do {
+        let found = try directory.resolve(result.recipients ?? [])
+        let lines = found.chats.map {
+          $0.label + ". " + VoiceBrief.compact($0.lastAssistantMessage ?? $0.state, 450)
+        }
+        nextTurn(lines.joined(separator: ". "), desk)
+      } catch { nextTurn(error.localizedDescription, desk) }
+      return true
+    }
+    guard action == "propose" else { return false }
+    let brief = result.intent.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard result.clarification.isEmpty, !brief.isEmpty else {
+      nextTurn(
+        result.clarification.isEmpty ? "What should I ask them?" : result.clarification, desk)
+      return true
+    }
+    guard let attention, !attention.unavailable else {
+      nextTurn("I can't verify the recipients right now. Nothing sent.", desk)
+      return true
+    }
+    do {
+      let requested = result.recipients ?? []
+      let destination = try attention.directory.resolve(
+        requested == ["previous"] ? previousRecipients : requested)
+      propose(destination, brief, desk)
+    } catch {
+      pendingBrief = brief
+      nextTurn(error.localizedDescription, desk)
+    }
+    return true
+  }
+
   private func review(_ brief: String, _ desk: Desk) {
     let recipient =
       target.map { $0.name + ", using its own permissions" }
@@ -355,7 +594,8 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     let more = remaining.count > chunk.count
     let request = ConversationRequest(
       purpose: more ? .compact : purpose, summary: prior,
-      recent: report ?? (chunk.isEmpty ? String(raw.suffix(2400)) : chunk))
+      recent: report ?? (chunk.isEmpty ? String(raw.suffix(2400)) : chunk),
+      conducting: conducting && !more && purpose == .brainstorm)
     if dialogue == nil {
       listen("", desk) { [weak self] words, command in
         guard let self else { return }
@@ -374,14 +614,14 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
       self.thinking = false
       if !self.partial.isEmpty { return }
       self.cancelReply()
-      guard desk.book.folder == self.project, desk.book.draft == raw else {
+      guard desk.book.buffer == self.project, desk.book.draft == raw else {
         self.stopConversation()
         return
       }
       guard let result else {
         self.nextTurn(
           report.map { VoiceBrief.compact($0, 400) }
-            ?? "Conversation model unavailable. Draft kept. No work sent. Try Orca review again or switch to Collect thoughts.",
+            ?? "The conversation model is unavailable. I kept your draft. Nothing was sent.",
           desk)
         return
       }
@@ -404,6 +644,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
           return
         }
       }
+      if purpose == .brainstorm && self.translate(result, desk) { return }
       if purpose == .compile {
         let intent = result.intent.trimmingCharacters(in: .whitespacesAndNewlines)
         if !result.clarification.isEmpty || intent.isEmpty {

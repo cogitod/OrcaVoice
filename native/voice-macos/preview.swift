@@ -12,30 +12,41 @@ import SwiftUI
     var respond: ((String) -> Void)?
     let live = Voice { _, reply in respond = reply }
     desk.book.folder = "/Projects/Store"
+    live.conducting = true
     live.startConversation(desk)
     for thought in ["Fix checkout", "Keep guest access", "Test on mobile"] { respond?(thought) }
     for _ in 0..<5 { Meter.shared.push(0.93) }
     live.listening = true
+    live.partial = "Ask the Store bot to fix checkout and keep guest access."
     let attention = Attention()
     var reviewResponse: ((String) -> Void)?
     let reviewing = Voice { _, callback in reviewResponse = callback }
     reviewing.mode = .hosted
+    reviewing.conducting = true
+    reviewing.attention = attention
+    let address = "00000000-0000-4000-8000-000000000003"
+    let chat = AgentFeed.Agent(
+      paneKey: "fixture", state: "done", repo: nil, title: "Store", workspace: "Store",
+      orcaSessionId: address, kind: "chat", hostId: "local", lastAssistantMessage: nil)
+    attention.directory = Conductor(
+      bots: [.init(id: "store", name: "Store", home: address, paused: false)], groups: [],
+      sessions: [chat])
     reviewing.conversationEngine.handler = { _, finish in
       finish(
         ConversationResult(
           reply: "", summary: "Checkout",
           intent:
             "Fix mobile checkout\n\n• Preserve guest access.\n• Verify that a guest can place an order on mobile.",
-          clarification: ""))
+          clarification: "", action: "propose", recipients: ["bot:Store"]))
     }
     reviewing.startConversation(desk)
-    reviewResponse?("Orca review")
+    reviewResponse?("Ask Store to fix checkout")
     reviewing.listening = true
     let content = VStack(alignment: .center, spacing: 20) {
-      SpeechSubtitleView(desk: desk, voice: voice, attention: attention)
+      VoicePanel(desk: desk, voice: voice, attention: attention)
       HStack(alignment: .top, spacing: 20) {
-        SpeechSubtitleView(desk: desk, voice: live, attention: attention, expanded: true)
-        SpeechSubtitleView(desk: desk, voice: reviewing, attention: attention, expanded: true)
+        VoicePanel(desk: desk, voice: live, attention: attention)
+        VoicePanel(desk: desk, voice: reviewing, attention: attention)
       }
     }.padding(30).background(Color(white: 0.85))
     let host = NSHostingView(rootView: content)
@@ -56,7 +67,7 @@ import SwiftUI
 
     var measured: [CGFloat] = []
     let bar = NSHostingController(
-      rootView: SpeechSubtitleView(
+      rootView: VoicePanel(
         desk: desk, voice: voice, attention: attention,
         resize: { size in
           measured.append(size.width)
@@ -69,6 +80,6 @@ import SwiftUI
     voice.listening = true
     RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     print("Measured widths", measured)
-    guard measured.first == 96, measured.last == 520 else { throw CocoaError(.coderInvalidValue) }
+    guard measured.first == 240, measured.last == 350 else { throw CocoaError(.coderInvalidValue) }
   }
 }

@@ -163,6 +163,7 @@ struct DispatchReview: Identifiable {
 }
 
 final class Attention: ObservableObject {
+  @Published var directory = Conductor(bots: [], groups: [], sessions: [])
   @Published var sessions: [AgentFeed.Agent] = []
   @Published var sending = false
   @Published var delivery = ""
@@ -237,14 +238,16 @@ final class Attention: ObservableObject {
   }
   func update() {
     guard let desk, let voice else { return }
-    if tick % 15 == 0 && !polling {
+    if tick % (voice.conversation ? 5 : 15) == 0 && !polling {
       polling = true
       DispatchQueue.global(qos: .utility).async {
         let feed = AgentFeed.read()
+        let directory = feed.map { Conductor.read($0.result.agents) }
         DispatchQueue.main.async {
           self.polling = false
           self.unavailable = feed == nil || feed?.result.truncated == true
-          if let feed {
+          if let feed, let directory {
+            self.directory = directory
             if !self.unavailable {
               voice.observe(feed, desk) { self.announced.insert($0) }
             }

@@ -243,8 +243,69 @@ import Foundation
     respond?("Orca send")
     precondition(chatDesk.book.jobs.count == 1 && voice.reviewed == nil)
     respond?("Stop")
+    precondition(chatDesk.book.draft == "Keep this thought")
     precondition(!voice.conversation && chatDesk.book.draft == "Keep this thought")
     print("PASS: late callback, unavailable model and stop cannot execute")
+    let other = AgentFeed.Agent(
+      paneKey: "another", state: "done", repo: nil, title: "Home", workspace: "Sample",
+      orcaSessionId: "00000000-0000-4000-8000-000000000002", kind: "chat", hostId: "local",
+      lastAssistantMessage: nil)
+    let bots = [
+      Conductor.Bot(id: "one", name: "Store", home: session, paused: false),
+      Conductor.Bot(id: "two", name: "Design", home: other.orcaSessionId!, paused: false),
+      Conductor.Bot(id: "three", name: "Idle", home: "missing", paused: true),
+    ]
+    let roster = Conductor(
+      bots: bots,
+      groups: [.init(id: "g", name: "Product", members: ["one", "two"], remote: false)],
+      sessions: [chat, other])
+    let group = try roster.resolve(["group:Product"])
+    precondition(group.chats.map(\.id) == ["home", "another"])
+    precondition((try? roster.resolve(["bot:Idle"])) == nil)
+    precondition((try? roster.resolve(["session:Home"])) == nil)
+    precondition((try? roster.resolve(["group:Product", "bot:Store"])) == nil)
+    let changed = Conductor(
+      bots: bots, groups: [.init(id: "g", name: "Product", members: ["two"], remote: false)],
+      sessions: [chat, other])
+    let newGroup = try changed.resolve(["group:Product"])
+    precondition(!group.matches(newGroup))
+    attention.directory = roster
+    voice.conducting = true
+    voice.conversationEngine.handler = { _, callback in
+      callback(
+        ConversationResult(
+          reply: "", summary: "store", intent: "Check checkout", clarification: "",
+          action: "propose", recipients: ["bot:Store"]))
+    }
+    voice.startConversation(chatDesk)
+    precondition(chatDesk.book.draft.isEmpty)
+    respond?("What's running?")
+    precondition(prompts.last!.contains("2 sessions"))
+    respond?("Ask Store to check checkout")
+    precondition(voice.route?.label == "Store" && voice.reviewed != nil)
+    respond?("No")
+    respond?("Yes")
+    precondition(!attention.sending && voice.reviewed == nil && voice.route == nil)
+    respond?("Stop")
+    precondition(chatDesk.book.draft == "Keep this thought")
+    print(
+      "PASS: group membership, ambiguous session, paused bot, spoken status and stale confirmation")
+    if CommandLine.arguments.contains("--routing") {
+      let engine = ConversationEngine()
+      var done = false
+      engine.run(
+        .hosted,
+        ConversationRequest(
+          purpose: .brainstorm, summary: "",
+          recent: "Ask the Store bot to check guest checkout on mobile", conducting: true)
+      ) { answer in
+        print(
+          "Hosted route:", answer?.action ?? "none", answer?.recipients ?? [], answer?.intent ?? "")
+        done = true
+      }
+      let deadline = Date().addingTimeInterval(55)
+      while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    }
     if CommandLine.arguments.contains("--hosted") {
       let engine = ConversationEngine()
       var done = false
@@ -263,6 +324,11 @@ import Foundation
     }
     if CommandLine.arguments.contains("--live") {
       guard let feed = AgentFeed.read() else { fatalError("Cannot read Orca") }
+      let directory = Conductor.read(feed.result.agents)
+      print("Directory:", directory.bots.count, "bots,", directory.groups.count, "groups")
+      for bot in directory.bots where !bot.paused {
+        print("Active home chat resolved:", (try? directory.resolve(["bot:" + bot.name])) != nil)
+      }
       print("Orca live: \(feed.result.agents.count) sessions, \(feed.blocked.count) waiting")
     }
     print(

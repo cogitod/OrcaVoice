@@ -73,15 +73,19 @@ struct Journal: Codable {
   var drafts: [String: String] = [:]
   var jobs: [Job] = []
   var notes: [String: ConversationNote]?
+  private enum CodingKeys: String, CodingKey { case folder, drafts, jobs, notes }
+  var voiceBuffer: String? = nil
+  var buffer: String { voiceBuffer ?? folder }
   var draft: String {
-    get { drafts[folder] ?? "" }
+    get { drafts[buffer] ?? "" }
     set {
-      if let note = notes?[folder],
+      let buffer = self.buffer
+      if let note = notes?[buffer],
         newValue != note.source && !newValue.hasPrefix(note.source + "\n")
       {
-        notes?[folder] = nil
+        notes?[buffer] = nil
       }
-      drafts[folder] = newValue
+      drafts[buffer] = newValue
     }
   }
   mutating func recover() {

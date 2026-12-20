@@ -1,6 +1,6 @@
 # OrcaVoice for macOS
 
-Choose an Orca chat by voice, dictate short thoughts, review one structured prompt and hear replies aloud. [Install from source and see the voice controls](native/voice-macos/README.md).
+Tap once to talk to Orca. Ask what needs attention, direct work to bots, groups or sessions, and hear updates aloud. [Install from source and see the voice controls](native/voice-macos/README.md).
 
 ![Orca Voice compact control and listening panel](native/voice-macos/preview.png)
 

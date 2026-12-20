@@ -150,7 +150,7 @@ final class App: NSObject, NSApplicationDelegate {
     panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     let host = NSHostingController(
-      rootView: SpeechSubtitleView(
+      rootView: VoicePanel(
         desk: desk, voice: voice, attention: attention,
         resize: { [weak self] size in self?.resize(size) }))
     host.sizingOptions = []
@@ -158,7 +158,7 @@ final class App: NSObject, NSApplicationDelegate {
     panel.setContentSize(host.view.fittingSize)
     panel.center()
     if let area = NSScreen.main?.visibleFrame {
-      panel.setFrameTopLeftPoint(NSPoint(x: area.midX - 48, y: area.minY + 150))
+      panel.setFrameTopLeftPoint(NSPoint(x: area.midX - 102, y: area.minY + 150))
     }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     item.button?.image = NSImage(
