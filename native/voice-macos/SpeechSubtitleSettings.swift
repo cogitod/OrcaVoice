@@ -357,7 +357,7 @@ struct VoiceSettingsView: View {
         )
         Text(session.routing)
         Text(
-          "Context input · \(session.context) characters · \(session.dispatches) dispatches · \(session.tokens) reported Luna tokens · no separate API charge, quota value unknown"
+          "Context input · \(session.context) characters · \(session.dispatches) dispatches · \(session.usageReport) · no separate API charge, quota value unknown"
         )
         Text(
           "Mic · \(VoiceSession.device(input:true))    Output · \(VoiceSession.device(input:false))"

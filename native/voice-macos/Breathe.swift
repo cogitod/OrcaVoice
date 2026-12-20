@@ -68,6 +68,21 @@ final class Breathe {
     guard result["id"] is String else { throw Failure.invalid }
   }
 
+  func report(usage: Bool) throws -> String {
+    if usage {
+      let result = try call("system_usage", ["days": 1])
+      guard let calls = result["total_calls"] as? Int, calls >= 0,
+        result["window_days"] as? Int == 1 else { throw Failure.invalid }
+      return "BreatheMCP recorded \(calls) tool calls across clients in its one-day window."
+    }
+    let result = try call("system_health", [:])
+    guard let status = result["status"] as? String, let kernel = result["kernel_ready"] as? Bool,
+      let writer = result["writer_ready"] as? Bool else { throw Failure.invalid }
+    return status == "ok" && kernel && writer
+      ? "BreatheMCP is healthy. Kernel and writer ready."
+      : "BreatheMCP responded but is not fully ready."
+  }
+
   func tasks(_ scope: String) throws -> [Object] {
     let data = try call(
       "work_search", ["scope": scope, "query": "", "order": "updated_desc", "limit": 10])
@@ -196,7 +211,7 @@ final class Breathe {
       } catch {
         sessionID = nil
         // A missing session was rejected before dispatch. Never replay an uncertain write.
-        let read = ["context_resume", "handoff_get", "work_search", "work_get"].contains(name)
+        let read = ["context_resume", "handoff_get", "work_search", "work_get", "system_health", "system_usage"].contains(name)
         guard error as? Failure == .expiredSession || (read && error as? Failure == .offline)
         else { throw error }
         do { return try send(name, args) } catch {
@@ -211,7 +226,7 @@ final class Breathe {
           "initialize",
           [
             "protocolVersion": "2025-06-18", "capabilities": Object(),
-            "clientInfo": ["name": "orca-voice", "version": "10"],
+            "clientInfo": ["name": "orca-voice", "version": "16"],
           ])
         _ = try post("notifications/initialized", [:])
       }

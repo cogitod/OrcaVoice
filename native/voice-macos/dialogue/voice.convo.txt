@@ -1,0 +1,129 @@
+Wake, correct, review and withdraw
+#me
+Just listen
+#bot
+chat calls=0 draft=-
+#me
+Hey Orca, just listen.
+#bot
+listening calls=0 draft=-
+#me
+Orca Plan Friday
+#bot
+listening calls=0 draft=Plan Friday
+#me
+Orca correction replace last Plan Sunday
+#bot
+listening calls=0 draft=Plan Sunday
+#me
+Orca review
+#bot
+review calls=1 draft=Plan Sunday
+#me
+<rejected>
+#bot
+review resumed calls=1 draft=Plan Sunday
+#me
+<backchannel> Orca um
+#bot
+review resumed calls=1 draft=Plan Sunday
+#me
+<echo> Plan Sunday
+#bot
+review resumed calls=1 draft=Plan Sunday
+#me
+Orca No, don’t send it.
+#bot
+chat calls=1 draft=Plan Sunday
+#me
+Orca Yes, send it.
+#bot
+chat calls=1 draft=Plan Sunday
+#me
+Orca just listen
+#bot
+listening calls=1 draft=Plan Sunday
+#me
+Orca Yes send it
+#bot
+listening calls=1 draft=Plan Sunday
+#me
+Orca yes
+#bot
+listening calls=1 draft=Plan Sunday|yes
+#me
+Orca review
+#bot
+review calls=2 draft=Plan Sunday|yes
+#me
+<interrupt> Orca Yes, send it.
+#bot
+chat interrupted calls=2 draft=Plan Sunday|yes
+#me
+Orca just listen
+#bot
+listening calls=2 draft=Plan Sunday|yes
+#me
+Orca new topic
+#bot
+chat calls=2 draft=-
+#me
+Orca What is EtherCloud working on?
+#bot
+chat calls=2 draft=-
+#me
+Orca, what's the latest from EtherCloud?
+#bot
+chat calls=2 draft=-
+#me
+Orca How long should I plan for
+#bot
+chat calls=3 draft=How long should I plan for heard=Use 3.5 hours.
+#me
+Orca repeat that
+#bot
+chat calls=3 draft=How long should I plan for heard=Use 3.5 hours.
+#me
+Orca read the full reply
+#bot
+chat calls=3 draft=How long should I plan for heard=Use 3.5 hours. Allow a break.
+#me
+Orca review
+#bot
+review calls=4 draft=How long should I plan for
+#me
+Orca repeat
+#bot
+chat calls=4 draft=How long should I plan for
+#me
+Orca yes
+#bot
+chat calls=4 draft=How long should I plan for
+#me
+Orca review
+#bot
+review calls=5 draft=How long should I plan for
+#me
+<interrupt> Orca read full reply
+#bot
+chat interrupted calls=5 draft=How long should I plan for
+#me
+Orca yes
+#bot
+chat calls=5 draft=How long should I plan for
+#me
+Orca new topic
+#bot
+chat calls=5 draft=-
+#me
+Orca repeat
+#bot
+chat calls=5 draft=- heard=No reply to repeat yet.
+#me
+Orca just listen
+#bot
+listening calls=5 draft=-
+#me
+Orca repeat that
+#bot
+listening calls=5 draft=repeat that

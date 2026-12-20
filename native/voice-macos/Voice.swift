@@ -219,7 +219,6 @@ final class Voice: NSObject, ObservableObject {
       self?.session.route(choice, reason)
       if choice == .hosted { self?.cue = "Thinking · sending context to Luna" }
     }
-    conversationEngine.usage = { [weak self] count in self?.session.tokens += count }
     conversationEngine.milestone = { [weak self] mark in
       if mark == "cloud started" { self?.session.cloud += 1 }
       self?.session.mark(mark)
@@ -286,6 +285,12 @@ final class Voice: NSObject, ObservableObject {
     speechTurn = SpeechTurn()
     retriedCapture = false
     session.begin()
+    let sessionID = session.session
+    conversationEngine.usage = { [weak self] usage in
+      guard let session = self?.session, session.session == sessionID else { return }
+      session.luna.add(usage)
+      session.trace("luna usage", usage.description)
+    }
     conversationEngine.resetAllowance(
       UserDefaults.standard.object(forKey: "hybridLimit") as? Int ?? 1)
     desk.sessionID = session.session
@@ -554,6 +559,27 @@ final class Voice: NSObject, ObservableObject {
     "start working on it", "apply those changes", "go ahead", "go ahead and execute",
   ]
 
+  private enum ReplayRequest {
+    case repeatReply, full
+
+    init?(_ words: String) {
+      let command = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+        .replacingOccurrences(of: "orca ", with: "", options: .anchored)
+      switch command {
+      case "repeat", "repeat that", "say that again": self = .repeatReply
+      case "read full reply", "read the full reply": self = .full
+      default: return nil
+      }
+    }
+  }
+
+  private static func spokenReply(_ reply: String) -> String {
+    guard UserDefaults.standard.bool(forKey: "voiceShortReplies"),
+      let end = reply.range(of: #"[!?。！？]|\.(?!\d)"#, options: .regularExpression)
+    else { return reply }
+    return String(reply[..<end.upperBound])
+  }
+
   private func handle(_ words: String, _ command: String, _ desk: Desk) {
     needsLuna = false
     let raw = desk.book.draft
@@ -569,8 +595,36 @@ final class Voice: NSObject, ObservableObject {
     workspaceRequest = nil
     reviewed = nil
     route = nil
+    let normalized = command.replacingOccurrences(of: "’", with: "'")
+    let control = normalized.replacingOccurrences(of: ",", with: " ")
+      .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    if ["don't send", "don't send it", "no don't send", "no don't send it"].contains(control)
+      || (snapshot != nil && ["no", "no thanks", "reject"].contains(control))
+    {
+      compiled = ""
+      pendingBrief = ""
+      nextTurn("Nothing sent. Draft kept.", desk)
+      return
+    }
+    if (control == "yes send it" && (approvedRoute == nil || !["yes send it", "yes, send it"].contains(command)))
+      || (collecting && ["send it", "orca send"].contains(command))
+    {
+      nextTurn("There's no current proposal. What should I do?", desk)
+      return
+    }
     if conducting {
-      let normalized = command.replacingOccurrences(of: "’", with: "'")
+      if !collecting, let replay = ReplayRequest(command) {
+        compiled = ""
+        if snapshot != nil || !pendingBrief.isEmpty {
+          pendingBrief = ""
+          nextTurn("Nothing sent. Say Orca review to review again.", desk)
+        } else if session.lastReply.isEmpty {
+          nextTurn("No reply to repeat yet.", desk)
+        } else {
+          nextTurn(replay == .full ? session.lastReply : Self.spokenReply(session.lastReply), desk)
+        }
+        return
+      }
       if let category = SpokenControl.feedback[normalized] {
         session.add(category, mode: session.lastModel ?? mode, actual: speaker.actual, spoken: true)
         nextTurn("", desk)
@@ -792,14 +846,6 @@ final class Voice: NSObject, ObservableObject {
         }
         return
       }
-      if (workspace != nil || approvedRoute != nil || owner != nil || worker != nil)
-        && ["no", "no thanks", "don't send", "reject"].contains(command)
-      {
-        compiled = ""
-        pendingBrief = ""
-        nextTurn("Nothing sent. What would you like to change?", desk)
-        return
-      }
       if let folder = localReview {
         if ["go ahead", "orca send", "send it", "yes"].contains(command) {
           guard folder == desk.book.folder, !folder.isEmpty, snapshot == raw, !raw.isEmpty,
@@ -819,10 +865,6 @@ final class Voice: NSObject, ObservableObject {
           state.summary = ""
           checkpoint("submitted")
           track(job, desk)
-          return
-        }
-        if ["no", "reject", "don't send"].contains(command) {
-          nextTurn("Draft kept.", desk)
           return
         }
       }
@@ -867,10 +909,13 @@ final class Voice: NSObject, ObservableObject {
           nextTurn("Could not reset the delivery record.", desk)
           return
         }
+        collecting = false
+        desk.book.collecting?[project] = nil
         desk.book.draft = ""
         desk.book.notes?[project] = nil
         pendingBrief = ""
         previousRecipients = []
+        session.lastReply = ""
         state = Breathe.State()
         checkpoint("listening")
         nextTurn("Ready.", desk)
@@ -1061,7 +1106,39 @@ final class Voice: NSObject, ObservableObject {
   }
 
   private func answer(_ topic: String, _ desk: Desk) -> Bool {
-    if Conductor.key(topic) == "nextpage" {
+    let intent = Conductor.key(topic.replacingOccurrences(
+      of: #"(?i)^(?:hey\s+)?orca\b[\s,.:!?-]*"#, with: "", options: .regularExpression))
+    if ["orcavoiceusage", "voiceusage", "lunausage", "tokenusage", "howmanytokenshaveweused",
+      "whatsorcavoiceusage", "orcavoicestatus", "voicestatus", "howmanylunatokenshaveiused",
+      "howmanylunatokenshaveweused", "howmanytokenshaveiused", "lunatokens",
+      "whatsthestatusoforcavoice", "whatisthestatusoforcavoice"].contains(intent) {
+      session.route(nil, "voice usage")
+      nextTurn("This session, \(session.turns) turns, \(session.dispatches) dispatches. "
+        + session.usageReport, desk)
+      return true
+    }
+    let usage = ["breatheusage", "breathemcpusage", "breathusage", "breathmcpusage",
+      "whatsbreathemcpusage"].contains(intent)
+    if usage || ["breathehealth", "breathemcphealth", "breathmcphealth", "breathhealth",
+      "breathestatus", "breathemcpstatus", "howisbreathemcp", "isbreathemcphealthy",
+      "whatsthestatusofbreathemcp", "whatisthestatusofbreathemcp", "whatsbreathemcpsstatus",
+      "isbreathemcprunning", "checkbreathemcphealth"].contains(intent) {
+      session.route(nil, "BreatheMCP report")
+      guard let breathe else {
+        nextTurn("BreatheMCP is unavailable.", desk)
+        return true
+      }
+      let ticket = turn
+      breathe.queue.async {
+        let result = try? breathe.report(usage: usage)
+        DispatchQueue.main.async {
+          guard self.conversation, self.turn == ticket else { return }
+          self.nextTurn(result ?? "BreatheMCP report unavailable.", desk)
+        }
+      }
+      return true
+    }
+    if intent == "nextpage" {
       readInventoryPage(desk)
       return true
     }
@@ -1116,8 +1193,9 @@ final class Voice: NSObject, ObservableObject {
       nextTurn(inbox.prefix(4).map(\.spoken).joined(separator: ". "), desk)
       return true
     }
-    if let directory = attention?.directory, let result = directory.answer(topic) {
-      nextTurn(attention?.unavailable == true ? "Orca's session list is incomplete." : result, desk)
+    if let result = (attention?.directory ?? Conductor(bots: [], groups: [], sessions: [])).answer(topic) {
+      session.route(nil, "Orca status")
+      nextTurn(attention?.unavailable != false ? "Orca's session list is incomplete." : result, desk)
       return true
     }
     guard
@@ -1143,14 +1221,14 @@ final class Voice: NSObject, ObservableObject {
     return true
   }
 
-  private func propose(_ destination: Conductor.Route, _ brief: String, _ desk: Desk) {
+  private func propose(_ destination: Conductor.Route, _ brief: String, _ desk: Desk, explanation: String = "") {
     pendingBrief = ""
     route = destination
     compiled = brief
     reviewed = desk.book.draft
     let intro = destination.chats.count > 1 ? "Send separately to " : "Send to "
     nextTurn(
-      intro + destination.label + " and track in Breathe? " + brief + " Say yes or no.", desk)
+      explanation + intro + destination.label + " and track in Breathe? " + brief + " Say yes or no.", desk)
   }
 
   private func translate(_ result: ConversationResult, _ desk: Desk) -> Bool {
@@ -1276,6 +1354,17 @@ final class Voice: NSObject, ObservableObject {
         let front = try attention.directory.resolve(["bot:AetherCloud"])
         propose(front, instruction, desk)
       } else {
+        if let name = names.first, requested != ["previous"],
+          let project = attention.directory.coordinationProject(name)
+        {
+          let front = try attention.directory.resolve(["bot:AetherCloud"])
+          let instruction =
+            "Coordinate \(project) through Breathe. Hold production. Verify the project before routing. Report checks and blockers. "
+            + brief
+          guard instruction.count <= 6000 else { throw Conductor.Problem("Please shorten the brief.") }
+          propose(front, instruction, desk, explanation: "I found no dedicated bot for \(project). ")
+          return true
+        }
         let destination = try attention.directory.resolve(names)
         propose(destination, brief, desk)
       }
@@ -1383,12 +1472,19 @@ final class Voice: NSObject, ObservableObject {
         return
       }
       guard let result else {
-        self.nextTurn(
-          report.map { VoiceBrief.compact($0, 400) }
-            ?? (finalReview
-              ? "Luna couldn’t prepare the brief. Draft saved. Nothing sent."
-              : "The conversation model is unavailable. I kept your draft. Nothing was sent."),
-          desk)
+        let message: String
+        if let report {
+          message = VoiceBrief.compact(report, 400)
+        } else if finalReview {
+          message = "Luna couldn’t prepare the brief. Draft saved. Nothing sent."
+        } else if self.conversationEngine.actualMode == .apple && !ConversationMode.appleAvailable {
+          self.session.mark("Apple model unavailable")
+          message = "Apple Intelligence is unavailable. Draft saved. Nothing sent."
+            + (self.conducting ? " You can still ask “What’s running?”" : "")
+        } else {
+          message = "The conversation model is unavailable. I kept your draft. Nothing was sent."
+        }
+        self.nextTurn(message, desk)
         return
       }
       guard desk.record("assistant", result.reply, target: self.target?.orcaSessionId) else {
@@ -1448,9 +1544,7 @@ final class Voice: NSObject, ObservableObject {
         }
       } else {
         self.session.lastReply = result.reply
-        let short = UserDefaults.standard.bool(forKey: "voiceShortReplies")
-        self.nextTurn(
-          short ? String(result.reply.prefix { !".!?。！？".contains($0) }) : result.reply, desk)
+        self.nextTurn(Self.spokenReply(result.reply), desk)
       }
     }
     conversationEngine.converse(mode, request) { [weak self] result in
@@ -1818,7 +1912,7 @@ final class Voice: NSObject, ObservableObject {
     if event.kind == "speech" {
       if promptUtterance != nil {
         interrupted = true
-        playbackPaused = speaker.pauseForSpeech()
+        playbackPaused = dialogue != nil || speaker.pauseForSpeech()
         if !playbackPaused {
           promptUtterance = nil
           speaker.stop()
@@ -1841,8 +1935,9 @@ final class Voice: NSObject, ObservableObject {
     func ignore(_ reason: String) {
       session.mark(reason)
       if playbackPaused, promptUtterance != nil {
-        if speaker.resumeAfterNoise() {
-          session.mark("playback resumed")
+        if dialogue != nil || speaker.resumeAfterNoise() {
+          interrupted = false
+          session.mark("false interruption resumed")
         } else {
           promptUtterance = nil
           speaker.stop()
@@ -1871,12 +1966,18 @@ final class Voice: NSObject, ObservableObject {
       return
     }
     if UserDefaults.standard.bool(forKey: "voiceWake") {
-      guard let prefix = words.range(of: #"(?i)^orca\b[\s,.:!?-]*"#, options: .regularExpression)
+      guard let prefix = words.range(of: #"(?i)^(?:hey[\s,]+)?orca\b[\s,.:!?-]*"#, options: .regularExpression)
       else {
         ignore("wake word missing")
         return
       }
       words.removeSubrange(prefix)
+      let action = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+      if ["review", "execute", "undo", "reply", "recent", "routine", "complex", "standard"]
+        .contains(action)
+      {
+        words = "Orca " + words
+      }
     }
     if interruptOnly {
       ignore("execution monitor")
@@ -1894,6 +1995,7 @@ final class Voice: NSObject, ObservableObject {
       playbackPaused = false
     }
     if interrupted && reviewed != nil {
+      session.mark("review interrupted")
       reviewedFolder = nil
       stopping = nil
       ownerAction = nil
@@ -1904,7 +2006,8 @@ final class Voice: NSObject, ObservableObject {
       if let desk = activeDesk,
         Self.executionCommands.contains(
           words.lowercased().trimmingCharacters(in: .punctuationCharacters)) || words.isEmpty
-          || ["yes", "send", "sendit", "goahead", "startit", "openit"].contains(
+          || ReplayRequest(words) != nil
+          || ["yes", "yessendit", "send", "sendit", "orcasend", "goahead", "startit", "openit"].contains(
             Conductor.key(words))
       {
         nextTurn("Review interrupted. Please repeat the request.", desk)
@@ -2002,3 +2105,32 @@ final class Voice: NSObject, ObservableObject {
     }
   }
 }
+
+#if DIALOGUE_FIXTURE
+extension Voice {
+  func replay(_ words: String, segment: Int, callback: @escaping (String) -> Void) {
+    reply = callback
+    listening = true
+    let playback = words.hasPrefix("<")
+    let text = playback ? String(words.drop(while: { $0 != ">" }).dropFirst()).trimmingCharacters(in: .whitespaces) : words
+    func emit(_ kind: String) {
+      receiveSpeech(.init(id: generation, segment: segment, reason: nil, confidence: nil,
+        kind: kind, text: text, silence: nil, decode: nil, detection: nil))
+    }
+    if playback {
+      precondition(reviewed != nil)
+      promptUtterance = AVSpeechUtterance(string: cue)
+      speechTurn.playing(cue)
+    }
+    emit("onset")
+    if playback { emit("speech") }
+    emit(words == "<rejected>" ? "rejected" : "final")
+    if playback {
+      if reviewed != nil { precondition(!interrupted) }
+      interrupted = false
+      promptUtterance = nil
+      speechTurn = SpeechTurn()
+    }
+  }
+}
+#endif

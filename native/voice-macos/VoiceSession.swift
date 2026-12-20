@@ -52,7 +52,11 @@ final class VoiceSession: ObservableObject {
   @Published var cloud = 0
   @Published var context = 0
   @Published var dispatches = 0
-  @Published var tokens = 0
+  @Published var luna = LunaUsage()
+  var usageReport: String {
+    "Luna \(cloud) requests · " + luna.description
+      + " · \(max(0, cloud - luna.requests)) pending"
+  }
   @Published var routing = "Local processing"
   var lastModel: ConversationMode?
   func route(_ mode: ConversationMode?, _ reason: String) {
@@ -86,7 +90,7 @@ final class VoiceSession: ObservableObject {
     timeline = []
     turns = 0
     cloud = 0
-    tokens = 0
+    luna = LunaUsage()
     context = 0
     dispatches = 0
     lastModel = nil
@@ -175,7 +179,7 @@ final class VoiceSession: ObservableObject {
       + details.joined(separator: "\n")
   }
   var report: String {
-    "Orca Voice · \(turns) turns · \(cloud) hosted requests · \(tokens) reported tokens · \(dispatches) dispatches\n"
+    "Orca Voice · \(turns) turns · \(usageReport) · \(dispatches) dispatches\n"
       + latency + "\n" + timeline.joined(separator: "\n")
   }
 
@@ -197,5 +201,57 @@ final class VoiceSession: ObservableObject {
       AudioObjectGetPropertyData(id, &address, 0, nil, &size, $0)
     }
     return status == noErr ? name as String : "Unknown"
+  }
+}
+
+struct LunaUsage {
+  private(set) var requests = 0
+  private(set) var input = 0, cached = 0, uncached = 0, output = 0
+  private(set) var missing = 0, missingCache = 0
+
+  static func parse(_ data: Data) -> Self {
+    var counts = Self()
+    counts.requests = 1
+    var completed = false
+    for line in data.split(separator: 10) {
+      guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+        row["type"] as? String == "turn.completed"
+      else { continue }
+      completed = true
+      let usage = row["usage"] as? [String: Any]
+      func count(_ key: String) -> Int? {
+        guard let number = usage?[key] as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID(),
+          let value = Int(number.stringValue), (0...Int(Int32.max)).contains(value)
+        else { return nil }
+        return value
+      }
+      let input = count("input_tokens"), output = count("output_tokens")
+      counts.input += input ?? 0
+      counts.output += output ?? 0
+      if input == nil || output == nil { counts.missing += 1 }
+      if let input, let cached = count("cached_input_tokens"), cached <= input {
+        counts.cached += cached
+        counts.uncached += input - cached
+      } else if input != nil {
+        counts.missingCache += 1
+      }
+    }
+    if !completed { counts.missing = 1 }
+    return counts
+  }
+
+  mutating func add(_ other: Self) {
+    requests += other.requests
+    input += other.input
+    cached += other.cached
+    uncached += other.uncached
+    output += other.output
+    missing += other.missing
+    missingCache += other.missingCache
+  }
+
+  var description: String {
+    "\(input + output) reported tokens · \(input) input including \(cached) cached · \(uncached) known uncached · \(output) output · \(missing) missing or incomplete reports · \(missingCache) unknown cache splits"
   }
 }

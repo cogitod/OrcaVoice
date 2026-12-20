@@ -95,6 +95,6 @@ import SwiftUI
     voice.listening = true
     RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     print("Measured widths", measured)
-    guard measured.first == 240, measured.last == 350 else { throw CocoaError(.coderInvalidValue) }
+    guard measured.first == 148, measured.last == 196 else { throw CocoaError(.coderInvalidValue) }
   }
 }

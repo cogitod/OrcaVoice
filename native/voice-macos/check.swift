@@ -604,6 +604,14 @@ import Foundation
     precondition(chatDesk.book.draft == "Keep this thought")
     print(
       "PASS: group membership, ambiguous session, paused bot, spoken status and stale confirmation")
+    let usage = LunaUsage.parse(Data("""
+      {"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":8,"output_tokens":9}}
+      {"type":"turn.completed","usage":{"input_tokens":6,"output_tokens":1}}
+      {"type":"turn.completed","usage":{"input_tokens":3,"cached_input_tokens":4}}
+      """.utf8))
+    precondition(usage.input == 21 && usage.cached == 8 && usage.uncached == 4
+      && usage.output == 10 && usage.missing == 1 && usage.missingCache == 2)
+    precondition(LunaUsage.parse(Data()).missing == 1)
     let sample =
       "Hold production. Keep the OneTake design. Actually, navigation can change. Have PartWise run tests and report back."
     attention.directory = Conductor(

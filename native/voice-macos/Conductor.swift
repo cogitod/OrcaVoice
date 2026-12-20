@@ -175,9 +175,72 @@ struct Conductor {
     return Route(names: names, chats: chats, label: labels.joined(separator: ", "))
   }
 
+  func coordinationProject(_ name: String) -> String? {
+    let explicit = name.lowercased().hasPrefix("bot:")
+    guard explicit || !name.contains(":") else { return nil }
+    let key = Self.key(explicit ? String(name.dropFirst(4)) : name)
+    guard let project = ["BreatheMCP", "Orca", "OrcaVoice"].first(where: { Self.key($0) == key }),
+      !bots.contains(where: { Self.key($0.name) == key }),
+      !groups.contains(where: { Self.key($0.name) == key }),
+      explicit || !sessions.contains(where: {
+        [Self.key($0.title ?? ""), Self.key($0.workspace), Self.key($0.name)].contains(key)
+      })
+    else { return nil }
+    return project
+  }
+
+  private func botStatus(_ bot: Bot) -> String {
+    let homes = sessions.filter { $0.orcaSessionId == bot.home }
+    let home = homes.count == 1 ? homes[0] : nil
+    let status = bot.paused ? "paused" : home?.canMessage == true ? "available" : "unavailable"
+    return "\(bot.name) \(status), home \(home?.state ?? "unverified")"
+  }
+
+  private func projectUpdate(_ project: String) -> String {
+    let key = Self.key(project)
+    let matches = bots.filter { Self.key($0.name) == key }
+    let chats = matches.isEmpty
+      ? sessions.filter { [Self.key($0.repo ?? ""), Self.key($0.workspace)].contains(key) }
+      : sessions.filter { $0.orcaSessionId == matches.first?.home }
+    guard matches.count <= 1, chats.count == 1, let chat = chats.first else {
+      return "I couldn't identify one \(project) chat. Ask for sessions."
+    }
+    return (matches.first.map(botStatus) ?? "\(project) \(chat.state)") + ". "
+      + VoiceBrief.compact(chat.lastAssistantMessage ?? "No recent message.", 350)
+  }
+
   func answer(_ topic: String) -> String? {
-    switch Self.key(topic) {
-    case "status", "whatsrunning", "whatisrunning", "howisorca", "whatsgoingon", "whatsorcadoing":
+    let question = topic.replacingOccurrences(
+      of: #"(?i)^\s*(?:hey\s+)?orca\b[\s,.:!?-]*"#, with: "", options: .regularExpression)
+    let intent = Self.key(question)
+    for project in ["AetherCloud", "PartWise", "EtherCloud"] {
+      let key = Self.key(project)
+      if ["\(key)update", "\(key)updates", "\(key)status", "updateon\(key)",
+        "anyupdateson\(key)", "latestfrom\(key)", "whatsnewwith\(key)", "howis\(key)doing",
+        "whats\(key)workingon", "whatis\(key)workingon", "whatsthelatestfrom\(key)",
+        "whatisthelatestfrom\(key)", "whatsthestatusof\(key)", "whatisthestatusof\(key)",
+        "givemeanupdateon\(key)", "whatsgoingonwith\(key)"].contains(intent) {
+        guard project == "EtherCloud" else { return projectUpdate(project) }
+        let exact = bots.contains { Self.key($0.name) == "ethercloud" }
+          || groups.contains { Self.key($0.name) == "ethercloud" }
+          || sessions.contains { chat in
+            [chat.title ?? "", chat.name, chat.workspace, chat.repo ?? ""].contains {
+              Self.key($0) == "ethercloud"
+            }
+          }
+        return projectUpdate(exact ? project : "AetherCloud")
+      }
+    }
+    for bot in bots {
+      let key = Self.key(bot.name)
+      if ["\(key)homestatus", "\(key)home", "is\(key)paused", "is\(key)available",
+        "\(key)botstatus"].contains(intent) {
+        return bots.filter { Self.key($0.name) == key }.map(botStatus).joined(separator: ". ")
+      }
+    }
+    switch intent {
+    case "status", "orcastatus", "whatsthestatusoforca", "whatisthestatusoforca", "whatsorcasstatus", "howisorcadoing", "whatsrunning", "whatisrunning", "howisorca", "whatsgoingon", "whatsorcadoing",
+      "whatshappening", "whatishappening", "whatshappeningrightnow", "whatishappeningrightnow":
       let working = sessions.filter { $0.state == "working" }
       let blocked = sessions.filter { ["waiting", "blocked"].contains($0.state) }
       return "\(sessions.count) sessions, \(working.count) working, \(blocked.count) need you. "
@@ -189,10 +252,16 @@ struct Conductor {
         : waiting.prefix(5).map {
           $0.label + ". " + VoiceBrief.compact($0.lastAssistantMessage ?? "Review in Orca.", 180)
         }.joined(separator: ". ")
-    case "bots", "listbots", "whatbotsdoihave", "showmybots":
-      return bots.isEmpty
-        ? "The bot directory is unavailable."
-        : bots.map { $0.name + ($0.paused ? " is paused" : "") }.joined(separator: ". ")
+    case "bots", "listbots", "whatbotsdoihave", "showmybots", "botstatus", "botmanagement",
+      "bothomes", "bothomestatus", "whichbotsareavailable", "whatbotsareavailable",
+      "availablebots", "pausedbots", "whichbotsarepaused", "whatbotsarepaused":
+      guard !bots.isEmpty else { return "The bot directory is unavailable." }
+      let selected = bots.filter { bot in
+        if intent.contains("paused") { return bot.paused }
+        if intent.contains("available") { return (try? resolve(["bot:" + bot.name])) != nil }
+        return true
+      }
+      return selected.isEmpty ? "No matching bots." : selected.map(botStatus).joined(separator: ". ")
     case "groups", "listgroups", "listbotgroups":
       return groups.isEmpty
         ? "I found no local bot groups." : groups.map(\.name).joined(separator: ", ")

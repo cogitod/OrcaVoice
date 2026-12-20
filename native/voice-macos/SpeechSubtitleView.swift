@@ -168,6 +168,7 @@ struct SpeechSubtitleView: View {
     }
     .onChange(of: desk.book.folder) { _, _ in
       voice.stopConversation()
+      voice.session.lastReply = ""
       reset()
     }
     .onChange(of: voice.listening) { _, listening in
@@ -577,10 +578,11 @@ struct VoicePanel: View {
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
+  @State private var confirmShare = false
   @State private var settings = false
   @AppStorage("voiceCloudContext") private var cloudAllowed = false
   @AppStorage("conversationProvider") private var provider = ConversationMode.preferred
-  @AppStorage("showVoiceTranscript") private var transcript = true
+  @AppStorage("showVoiceTranscript") private var transcript = false
 
   var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
   var status: String {
@@ -596,6 +598,13 @@ struct VoicePanel: View {
     if voice.muted { return "Unmute and talk" }
     if !attention.agents.isEmpty { return "Needs you" }
     return "Talk to Orca"
+  }
+  private var indicator: VoiceOrb.Mode {
+    if voice.needsLuna || voice.reviewed != nil || !desk.warning.isEmpty || !voice.notice.isEmpty {
+      return .blocked
+    }
+    if voice.thinking || voice.speaking { return .processing }
+    return voice.listening ? .listening : .idle
   }
   var caption: String {
     if !desk.warning.isEmpty { return desk.warning }
@@ -619,6 +628,54 @@ struct VoicePanel: View {
     voice.continuous = true
     voice.startConversation(desk)
   }
+  private var controls: some View {
+    HStack(spacing: 0) {
+      Button(action: toggleVoice) {
+        HStack(spacing: 9) {
+          VoiceOrb(mode: indicator, size: 34)
+          Spacer(minLength: 0)
+          VoiceWave(active: voice.listening || voice.speaking || voice.thinking).frame(
+            width: active ? 78 : 54, height: 30)
+          if active {
+            Image(systemName: "stop.fill").font(.caption)
+          }
+        }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel(active ? "Stop voice" : status)
+        .accessibilityValue(Text(active ? status + ". " + caption : caption))
+        .help(
+          active
+            ? "Stop listening and speaking"
+            : provider.usesCloud
+              ? "Start continuous conversation. GPT Luna receives transcripts and uses quota."
+              : "Start continuous listening with " + provider.rawValue)
+      Button {
+        settings = true
+      } label: {
+        Image(systemName: "slider.horizontal.3").padding(.trailing, 12)
+      }
+      .buttonStyle(.plain).help("Voice settings, diagnostics and feedback")
+      .accessibilityLabel("Voice settings, diagnostics and feedback")
+    }
+  }
+  @ViewBuilder private var shareControl: some View {
+    if voice.needsLuna {
+      Button {
+        confirmShare = true
+      } label: {
+        Image(systemName: "icloud.and.arrow.up").frame(width: 44, height: 28)
+      }
+      .popover(isPresented: $confirmShare) {
+        Button("Share this topic with Luna once") {
+          confirmShare = false
+          if voice.needsLuna && !voice.speaking { voice.enableReview(desk) }
+        }.padding()
+      }
+      .help("Share this topic with Luna once")
+      .accessibilityLabel("Share this topic with Luna once")
+      .disabled(voice.speaking).padding(.bottom, 10)
+    }
+  }
   var body: some View {
     if details {
       SpeechSubtitleView(
@@ -629,57 +686,16 @@ struct VoicePanel: View {
       .contextMenu { Button("Back to Orca Voice") { details = false } }
     } else {
       VStack(spacing: 0) {
-        HStack(spacing: 0) {
-          Button(action: toggleVoice) {
-            HStack(spacing: 9) {
-              VoiceOrb(
-                mode: voice.speaking || voice.thinking
-                  ? .processing : voice.listening ? .listening : .idle, size: 34)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(status).font(.system(size: 13, weight: .semibold))
-                if !active || provider.usesCloud {
-                  Text(
-                    provider.usesCloud
-                      ? (cloudAllowed ? "Cloud enabled" : "Review privacy")
-                      : provider == .apple ? "On device" : provider.rawValue
-                  ).font(.caption2)
-                    .foregroundStyle(
-                      .secondary)
-                }
-              }
-              Spacer(minLength: 0)
-              VoiceWave(active: voice.listening || voice.speaking).frame(
-                width: active ? 76 : 36, height: 30)
-              if active { Image(systemName: "stop.fill").font(.caption) }
-            }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
-          }.buttonStyle(.plain)
-            .accessibilityLabel(active ? "Stop voice" : status)
-            .help(
-              active
-                ? "Stop listening and speaking"
-                : provider.usesCloud
-                  ? "Start continuous conversation. GPT Luna receives transcripts and uses quota."
-                  : "Start continuous listening with " + provider.rawValue)
-          Button {
-            settings = true
-          } label: {
-            Image(systemName: "slider.horizontal.3").padding(.trailing, 12)
-          }
-          .buttonStyle(.plain).help("Voice settings, diagnostics and feedback")
-          .accessibilityLabel("Voice settings, diagnostics and feedback")
-        }
-        if voice.needsLuna {
-          Button("Share this topic with Luna once") { voice.enableReview(desk) }
-            .disabled(voice.speaking).padding(.bottom, 10)
-        }
-        if !caption.isEmpty {
+        controls
+        shareControl
+        if transcript && !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 17).padding(.vertical, 13)
         }
       }
-      .frame(width: active || !caption.isEmpty ? 350 : 240)
+      .frame(width: transcript && !caption.isEmpty ? 350 : (active ? 196 : 148))
       .foregroundStyle(Theme.Colors.textPrimary)
       .background(Theme.Colors.surface)
       .clipShape(RoundedRectangle(cornerRadius: 24))

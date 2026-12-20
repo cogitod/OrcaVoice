@@ -4,6 +4,18 @@ Tap **Talk to Orca** once. Speak naturally. Orca listens, answers aloud, and che
 
 ![Orca Voice at rest, listening and confirming a request](preview.png)
 
+## Conversation in build 17
+
+With Require Orca on, start with “Orca” or “Hey Orca”. Say “Orca review” to review the current draft. “Orca no, don’t send it” keeps the draft and withdraws the proposal. “Orca new topic” clears the draft and exits listening-only mode. Read-only project updates accept “EtherCloud” for AetherCloud when no EtherCloud target exists. This pronunciation match never selects recipients.
+
+## Local reports in build 16
+
+During conversation, ask “What’s the status of BreatheMCP?”, “BreatheMCP usage”, “Orca status”, “Orca Voice status”, “Available bots”, “Paused bots”, “Bot home status”, “What is AetherCloud working on?” or “What’s the latest from PartWise?” These requests use local snapshots or read-only BreatheMCP calls and skip Luna. Project updates read the last assistant message from a unique matching chat. Bot status never changes a bot. Listening-only mode keeps capturing dictation.
+
+BreatheMCP usage counts tool calls across clients in its one-day window. “How many Luna tokens have I used?” reports the current listening session. Diagnostics and turn logs show reported input, its cached subset, known uncached input and output. Total tokens count input and output once. Missing reports and unknown cache splits are flagged separately. A missing split contributes to neither cache subtotal.
+
+If BreatheMCP, Orca or OrcaVoice has no dedicated bot, review can offer AetherCloud as coordinator. Orca reads the missing bot, actual recipient and proposed assignment aloud. Say “no” to keep the draft. Sending requires fresh confirmation. Unknown names, paused bots and unavailable homes still require clarification.
+
 ## Install from source
 
 Use macOS 14 or later with the Xcode command line tools, on-device US English dictation and the Orca desktop app with its CLI. Voice delegation requires a local BreatheMCP server on port 34567. Chat reasoning and local project tasks need a signed-in Codex CLI in `/opt/homebrew/bin` or `/usr/local/bin`.
@@ -57,6 +69,8 @@ Select a project once in **History and manual controls**, then return to the bub
 
 Say **Execute everything we discussed**, **Start working on it** or **Apply those changes**. Orca reads back the project and compiled brief. Say **Go ahead** to start one read-only Codex task. Changing the project or draft invalidates that approval. Workspace edits require a separate spoken challenge. The local runner requests termination after 15 minutes. The bubble menu shows completed local jobs and tokens reported by those workers, excluding chat and delegated agents.
 
+In chat, say **Repeat that** to hear the last model reply using your short-reply setting, or **Read the full reply** to hear it all. Both work locally. **New topic** and switching projects clear the reply. During **Just listen**, these words become notes. During review, they dismiss the proposal without sending.
+
 Open the sliders on the bubble. Choose **Listen** beside any name, then **Use**. **All voices** shows more options. **Automatic** uses on-device Apple conversation where available. **Just listen** collects thoughts. Speech requires a downloaded Apple US English Premium or Enhanced voice. In System Settings → Accessibility → Read & Speak → System voice → ⓘ, download Ava or Zoe (Premium) or Nathan (Enhanced), then refresh voices. Automatic speech prefers Premium. Without an eligible voice, replies stay silent. **Advanced** has a quality filter, comparison queue, favorites, ratings and tests. Stop the microphone before playing samples. Voice tests play a short fragment, stop and replay the standard sample. Listen for naturalness yourself.
 
 ## Conversation and privacy
@@ -103,6 +117,19 @@ All three returned eight parseable replies and retained Sunday and the peanut re
 Run `one-build xcrun swiftc -parse-as-library SpeechPipeline.swift NativeSpeech.swift VoiceSession.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift Conversation.swift Voice.swift Orb.swift Attention.swift check.swift -o "$TMPDIR/orca-voice-check"` and execute that binary. On machines without the shared build queue, omit `one-build`. It uses a disposable fixture without network requests. For live acceptance, check microphone denial and permission, pause and resume, hide and reopen, a read-only question and Stop, then a confirmed edit in a disposable checkout.
 
 The offline check covers 100 simulated turns, receipt validation, ambiguous and paused destinations, group membership changes and stale authorization. Add `--live` to inspect local Orca availability. Add `--local` to test Qwen or `--luna` for one hosted call on the synthetic two-project request. Run `bash speech-check.sh "$TMPDIR/orca-voice-check"` with ffmpeg installed for synthetic speech and a simulated desktop pipe. This bypasses the physical microphone and sends no bot messages. The optional `--routing` and `--hosted` checks each spend one ChatGPT call on synthetic input and send no bot messages.
+
+### Offline conversation replay
+
+From the repository root on macOS with Node, npm, Swift and `one-build`, install the isolated MIT Botium Core 1.15.20 dependencies once, then run the second command offline.
+
+```sh
+BOTIUM_ANALYTICS=false npm ci --prefix native/voice-macos/dialogue --workspaces=false --ignore-scripts --no-audit --no-fund
+ORCA_BACKGROUND_LAUNCH=1 BOTIUM_ANALYTICS=false bash native/voice-macos/dialogue/run.sh
+```
+
+Edit `dialogue/voice.convo.txt` in alternating Botium `#me` and `#bot` turns. Each expected line checks conversation state, interruption outcome when applicable, cumulative model stub calls and the draft. The Swift fixture injects recognizer events into Voice with Require Orca enabled. It simulates successful playback pause and resume. It checks for zero jobs and zero authorization records in a disposable desk. The fixture excludes FoundationModels and uses a synchronous model stub, no microphone, no connected services and no executable worker.
+
+Following [LiveKit’s distinction between false and actual interruptions](https://docs.livekit.io/agents/logic/turns/), `<rejected>`, `<backchannel>` and `<echo>` exercise resumed playback. `<interrupt>` speaks over a review and invalidates it. With archiving enabled, compare “false interruption resumed”, “playback resume failed” and “review interrupted” events in the turn log. Physical playback and microphone checks remain separate.
 
 ### Repeatable checks
 
