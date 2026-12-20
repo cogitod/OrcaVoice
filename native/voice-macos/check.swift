@@ -361,6 +361,7 @@ import Foundation
     let scope = Breathe.scope(.local)
     var checkpoint: Breathe.Object = [:]
     var tasks = [Breathe.Object]()
+    var offlineResume = false
     let client = Breathe { operation, args in
       guard args["scope"] as? String == scope else { throw Breathe.Failure.invalid }
       switch operation {
@@ -377,6 +378,7 @@ import Foundation
           ],
         ]
       case "context_resume":
+        if offlineResume { throw Breathe.Failure.offline }
         var preview = checkpoint
         let content = preview["content"] as! String
         preview["truncated_from_chars"] = content.count
@@ -454,7 +456,12 @@ import Foundation
       }
       precondition(respond != nil)
     }
+    offlineResume = true
     waitForReply { resumedVoice.startConversation(chatDesk) }
+    precondition(prompts.last?.contains("Sending is paused") == true)
+    offlineResume = false
+    let reconnect = respond
+    waitForReply { reconnect?("Reconnect to Breathe") }
     respond?("recap")
     precondition(prompts.last?.hasPrefix(sample) == true)
     let askTasks = respond
@@ -646,6 +653,11 @@ import Foundation
       for topic in ["projects", "workspaces"] {
         print(topic, "pages:", Conductor.inventory(topic)?.count ?? 0)
       }
+      let expired = Breathe.Transport(sessionID: UUID().uuidString)
+      let recovered = Breathe(call: expired.call)
+      _ = try recovered.resume(Breathe.scope(.hosted))
+      _ = try recovered.tasks(Breathe.scope(.hosted))
+      print("PASS: expired MCP session recovered and reused for hosted task reads")
       let local = Breathe()
       print(
         "Breathe local resume:", (try? local.resume(scope)) != nil, "task list:",

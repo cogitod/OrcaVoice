@@ -114,7 +114,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         DispatchQueue.main.async {
           guard self.state.session == snapshot.session else { return }
           self.connected = false
-          self.notice = "Breathe unavailable. Local draft kept. Reconnect before dispatch."
+          self.notice = "Local draft kept. Say reconnect to Breathe before sending."
         }
       }
     }
@@ -184,7 +184,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
           guard self.conversation, self.turn == ticket else { return }
           guard let (saved, count) = restored else {
             self.nextTurn(
-              "Breathe unavailable. I can talk and keep a local draft. Sending is paused.", desk)
+              "Sending is paused. I kept your draft. Say reconnect to Breathe to try again.", desk)
             return
           }
           self.connected = true
@@ -405,6 +405,11 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     reviewed = nil
     route = nil
     if conducting {
+      if ["reconnect", "reconnect to breathe", "reconnect to breath"].contains(command) {
+        stopConversation()
+        startConversation(desk)
+        return
+      }
       if let worker, command == "confirm stop worker" {
         guard snapshot == raw, connected, let breathe,
           desk.record("authorized", "stop worker", target: worker.dispatchId)

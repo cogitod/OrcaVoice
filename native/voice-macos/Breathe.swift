@@ -3,7 +3,7 @@ import Foundation
 final class Breathe {
   typealias Object = [String: Any]
   typealias Call = (String, Object) throws -> Object
-  enum Failure: Error { case offline, invalid }
+  enum Failure: Error { case offline, invalid, expiredSession }
   struct State: Codable {
     var session = UUID()
     var summary = ""
@@ -120,8 +120,9 @@ final class Breathe {
     return id
   }
 
-  private final class Transport {
+  final class Transport {
     private var sessionID: String?
+    init(sessionID: String? = nil) { self.sessionID = sessionID }
     private var sequence = 0
     private let client: URLSession = {
       let config = URLSessionConfiguration.ephemeral
@@ -153,12 +154,17 @@ final class Breathe {
         gate.signal()
       }
       task.resume()
-      guard gate.wait(timeout: .now() + 7) == .success, let http = result.http,
-        (200..<300).contains(http.statusCode)
+      guard gate.wait(timeout: .now() + 7) == .success, let http = result.http
       else {
         task.cancel()
         throw Failure.offline
       }
+      if http.statusCode == 404, sessionID != nil,
+        let data = result.data, String(decoding: data, as: UTF8.self).contains("Session not found")
+      {
+        throw Failure.expiredSession
+      }
+      guard (200..<300).contains(http.statusCode) else { throw Failure.offline }
       if notification { return [:] }
       guard let data = result.data else { throw Failure.invalid }
       let text = String(decoding: data, as: UTF8.self)
@@ -180,26 +186,36 @@ final class Breathe {
     }
     func call(_ name: String, _ args: Object) throws -> Object {
       do {
-        if sessionID == nil {
-          _ = try post(
-            "initialize",
-            [
-              "protocolVersion": "2025-06-18", "capabilities": Object(),
-              "clientInfo": ["name": "orca-voice", "version": "9"],
-            ])
-          _ = try post("notifications/initialized", [:])
-        }
-        let result = try post("tools/call", ["name": name, "arguments": args])
-        guard result["isError"] as? Bool != true else { throw Failure.invalid }
-        if let obj = result["structuredContent"] as? Object { return obj }
-        guard let text = (result["content"] as? [Object])?.first?["text"] as? String,
-          let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
-        else { throw Failure.invalid }
-        return obj
+        return try send(name, args)
       } catch {
         sessionID = nil
-        throw error
+        // A missing session was rejected before dispatch. Never replay an uncertain write.
+        let read = ["context_resume", "handoff_get", "work_search", "work_get"].contains(name)
+        guard error as? Failure == .expiredSession || (read && error as? Failure == .offline)
+        else { throw error }
+        do { return try send(name, args) } catch {
+          sessionID = nil
+          throw error
+        }
       }
+    }
+    private func send(_ name: String, _ args: Object) throws -> Object {
+      if sessionID == nil {
+        _ = try post(
+          "initialize",
+          [
+            "protocolVersion": "2025-06-18", "capabilities": Object(),
+            "clientInfo": ["name": "orca-voice", "version": "10"],
+          ])
+        _ = try post("notifications/initialized", [:])
+      }
+      let result = try post("tools/call", ["name": name, "arguments": args])
+      guard result["isError"] as? Bool != true else { throw Failure.invalid }
+      if let obj = result["structuredContent"] as? Object { return obj }
+      guard let text = (result["content"] as? [Object])?.first?["text"] as? String,
+        let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
+      else { throw Failure.invalid }
+      return obj
     }
   }
 }
