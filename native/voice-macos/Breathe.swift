@@ -71,6 +71,33 @@ final class Breathe {
     return tasks
   }
 
+  func evidence(_ scope: String) throws -> String {
+    let recent = try tasks(scope)
+    var lines = [String]()
+    for row in recent.prefix(3) {
+      guard let id = row["id"] as? String, UUID(uuidString: id) != nil else {
+        throw Failure.invalid
+      }
+      let record = try call(
+        "work_get", ["id": id, "event_limit": 20, "include_claim_renewals": false])
+      guard let work = record["work"] as? Object, work["scope"] as? String == scope,
+        work["id"] as? String == id, let title = work["title"] as? String,
+        let status = work["status"] as? String, let events = record["events"] as? [Object]
+      else { throw Failure.invalid }
+      let note = events.reversed().compactMap { event -> String? in
+        guard event["work_id"] as? String == id, event["kind"] as? String == "evidence",
+          let payload = event["payload"] as? Object, let note = payload["note"] as? String,
+          !note.isEmpty, let level = payload["level"] as? String
+        else { return nil }
+        return "Recorded " + level + " evidence. " + VoiceBrief.compact(note, 200)
+      }.first
+      lines.append(
+        VoiceBrief.compact(title, 90) + ". Status " + status + ". "
+          + (note ?? "No recent evidence found."))
+    }
+    return lines.isEmpty ? "No voice tasks." : lines.joined(separator: ". ")
+  }
+
   func register(scope: String, key: String, recipient: String, brief: String) throws -> String {
     let found = try call(
       "work_search", ["scope": scope, "query": key, "query_mode": "literal", "limit": 2])
@@ -158,7 +185,7 @@ final class Breathe {
             "initialize",
             [
               "protocolVersion": "2025-06-18", "capabilities": Object(),
-              "clientInfo": ["name": "orca-voice", "version": "8"],
+              "clientInfo": ["name": "orca-voice", "version": "9"],
             ])
           _ = try post("notifications/initialized", [:])
         }

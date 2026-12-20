@@ -3486,6 +3486,7 @@
     "quitAndStopAllSessions": "Quit Completely...",
     "quitAndStopAllSessionsTooltip": "Also stops every terminal session, including running agents. Plain Quit keeps them running so Orca reattaches on next launch.",
     "about": "About Orca",
+    "orcaVoice": "Orca Voice",
     "cut": "Cut",
     "hide": "Hide Orca",
     "hideOthers": "Hide Others",

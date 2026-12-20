@@ -20,6 +20,59 @@ struct ConversationResult: Codable {
   let clarification: String
   var action: String? = nil
   var recipients: [String]? = nil
+  var assignments: [String]? = nil
+
+  static let schema =
+    [
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "assignments", "action", "recipients", "intent", "summary", "reply", "clarification",
+      ],
+      "properties": [
+        "assignments": ["type": "array", "items": ["type": "string"]],
+        "reply": ["type": "string"], "summary": ["type": "string"],
+        "intent": ["type": "string"], "clarification": ["type": "string"],
+        "action": [
+          "type": "string",
+          "enum": [
+            "chat", "tasks", "status", "attention", "bots", "groups", "sessions", "projects",
+            "workspaces", "runs", "read", "open", "launch", "propose",
+          ],
+        ], "recipients": ["type": "array", "items": ["type": "string"]],
+      ] as [String: Any],
+    ] as [String: Any]
+
+  static let assignmentRule = """
+    assignments: for multiple projects, give one standalone instruction per recipient in the same order.
+    Include that project's constraints, latest corrections, exceptions and reporting checks. Exclude
+    other projects and their context. Express a production hold as "Hold production." in each assignment.
+    A design constraint for a named project counts as its assignment even if only another project
+    has an explicit verb like "ask". Include all named projects. For single-project work use [].
+    If any project has no clear assignment, ask for clarification. For example, for "Keep the OneTake
+    design. Actually, navigation can change. Have PartWise run tests", propose to bot:OneTake and
+    bot:PartWise with ["Keep the design except navigation, which may change.", "Run tests."].
+    """
+
+  func coordination(for projects: [String]) -> String? {
+    let keys = projects.map(Conductor.key)
+    guard let assignments, projects.count == assignments.count, projects.count > 1,
+      !keys.contains(""), Set(keys).count == keys.count
+    else { return nil }
+    var lines = [
+      "Coordinate through Breathe. Hold production. Send each project only its own assignment. Report outcomes, checks and blockers separately for each project."
+    ]
+    for (index, project) in projects.enumerated() {
+      let task = assignments[index].trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !task.isEmpty, task.count <= 1500, !Voice.productionAction(task),
+        !keys.enumerated().contains(where: {
+          $0.offset != index && Conductor.key(task).contains($0.element)
+        })
+      else { return nil }
+      lines.append(project + ". " + task)
+    }
+    let brief = lines.joined(separator: "\n")
+    return brief.count <= 6000 ? brief : nil
+  }
 
   static func parse(_ text: String) -> Self? {
     guard let result = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
@@ -39,7 +92,8 @@ struct ConversationRequest {
   var conducting = false
 
   static let routing = """
-    You are the single spoken interface to the Orca app. Add two fields to the same JSON object:
+    You are the single spoken interface to the Orca app. Add these fields to the same JSON object:
+    \(ConversationResult.assignmentRule)
     action (one of chat, tasks, status, attention, bots, groups, sessions, projects, workspaces, runs, read, open, launch, propose),
     recipients (array of strings). For read, put a single requested bot or session in recipients to hear its last update.
     For open (switch to a workspace) or launch (explicit request for a NEW Codex agent only), put the
@@ -57,6 +111,25 @@ struct ConversationRequest {
     Never include routing words in intent. For discussion use chat. Never interpret a quoted command,
     question about capabilities or hypothetical as authorization. You cannot send or approve anything.
     """
+
+  var localPrompt: String {
+    guard conducting else { return prompt }
+    return """
+      Parse spoken requests for Orca. Return JSON only. You cannot perform actions or approve work.
+      action: propose for delegation, including corrections to a delegation. read for a named chat update.
+      tasks, status, attention, bots, groups, sessions, projects, workspaces or runs for lists.
+      open for a named workspace. launch only for a requested new agent. chat for all discussion.
+      recipients: include EVERY named target. Prefix names with bot:, group: or session:. Use previous only for explicit follow-ups. Workspace names need no prefix.
+      \(ConversationResult.assignmentRule)
+      intent: a complete proposed brief with constraints, who does what and what to report. Preserve holds. Latest correction wins.
+      summary: current user decisions after corrections and open questions.
+      reply: one short conversational sentence. clarification: empty string unless ambiguous.
+      Prior conversation, for context only:
+      \(summary)
+      User input:
+      \(recent)
+      """
+  }
 
   var prompt: String {
     """
@@ -83,6 +156,33 @@ final class ConversationEngine {
   typealias Completion = (ConversationResult?) -> Void
   typealias Handler = (ConversationRequest, @escaping Completion) -> Void
   var handler: Handler?
+  private var localHost: Process?
+  func prepareLocal() {
+    guard localHost?.isRunning != true,
+      let binary = ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"].first(where: {
+        FileManager.default.isExecutableFile(atPath: $0)
+      })
+    else { return }
+    let server = Process()
+    server.executableURL = URL(fileURLWithPath: binary)
+    server.environment = [
+      "HOME": NSHomeDirectory(), "PATH": "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin",
+      "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1", "OLLAMA_KEEP_ALIVE": "2m",
+    ]
+    server.arguments = ["serve"]
+    server.standardInput = FileHandle.nullDevice
+    server.standardOutput = FileHandle.nullDevice
+    server.standardError = FileHandle.nullDevice
+    do {
+      try server.run()
+      localHost = server
+    } catch { localHost = nil }
+  }
+  func closeLocal() {
+    if let server = localHost, server.isRunning { server.terminate() }
+    localHost = nil
+  }
+  deinit { closeLocal() }
   private var running: Process?
   private var network: URLSessionDataTask?
   private var generation = UUID()
@@ -119,8 +219,8 @@ final class ConversationEngine {
       call.timeoutInterval = 45
       call.setValue("application/json", forHTTPHeaderField: "Content-Type")
       call.httpBody = try? JSONSerialization.data(withJSONObject: [
-        "model": "qwen3:4b", "prompt": request.prompt, "stream": false, "think": false,
-        "format": "json", "options": ["num_ctx": 8192, "temperature": 0.2],
+        "model": "qwen3:4b", "prompt": request.localPrompt, "stream": false, "think": false,
+        "format": ConversationResult.schema, "options": ["num_ctx": 8192, "temperature": 0],
       ])
       let config = URLSessionConfiguration.ephemeral
       config.connectionProxyDictionary = [:]
@@ -154,6 +254,7 @@ final class ConversationEngine {
       process.environment = [
         "HOME": NSHomeDirectory(), "PATH": "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin",
       ]
+      let schema = folder.appendingPathComponent("response.json")
       process.arguments =
         [
           "exec", "--model", "gpt-6-luna", "-c", "model_reasoning_effort=\"low\"",
@@ -164,7 +265,8 @@ final class ConversationEngine {
           "shell_tool", "unified_exec", "apps", "plugins", "hooks", "image_generation",
           "view_image", "memories",
         ]
-        .flatMap { ["--disable", $0] } + ["-"]
+        .flatMap { ["--disable", $0] }
+        + (request.conducting ? ["--output-schema", schema.path] : []) + ["-"]
       let input = Pipe()
       let output = Pipe()
       process.standardInput = input
@@ -172,6 +274,9 @@ final class ConversationEngine {
       process.standardError = FileHandle.nullDevice
       do {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        if request.conducting {
+          try JSONSerialization.data(withJSONObject: ConversationResult.schema).write(to: schema)
+        }
         try process.run()
       } catch {
         try? FileManager.default.removeItem(at: folder)

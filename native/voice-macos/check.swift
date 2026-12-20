@@ -1,7 +1,41 @@
+import AVFoundation
 import Foundation
 
 @main struct Check {
   static func main() throws {
+    if DesktopRuntime.enabled {
+      let done = DispatchSemaphore(value: 0)
+      DispatchQueue.global().async {
+        let roster = DesktopRuntime.directory([])
+        precondition(roster.bots.count == 1 && roster.groups.count == 1)
+        let item = DesktopRuntime.items(roster.bots)!.first!
+        let send = ["agent", "send", "--id", "orca_session_id:home", "--text", "Fixture"]
+        precondition(DesktopRuntime.agent(send) == nil)
+        precondition(DesktopRuntime.agent(send) != nil)
+        let b = Breathe { method, args in
+          if method == "work_search" { return ["work": []] }
+          precondition(method == "work_create")
+          var row = args
+          row["id"] = UUID().uuidString
+          row["status"] = "planned"
+          return ["work": row]
+        }
+        let room = OwnerAction.room(roster.groups[0], ["Store"], "Check the sample")
+        precondition(
+          room.perform(b, scope: "fixture", session: UUID(), authorized: { true }).hasPrefix(
+            "Posted to"))
+        let reply = OwnerAction.reply(item, "Blue")
+        precondition(
+          reply.perform(b, scope: "fixture", session: UUID(), authorized: { true }).hasPrefix(
+            "Reply recorded"))
+        precondition(
+          reply.perform(b, scope: "fixture", session: UUID(), authorized: { true }).contains(
+            "changed"))
+        done.signal()
+      }
+      precondition(done.wait(timeout: .now() + 15) == .success)
+      return
+    }
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -291,7 +325,7 @@ import Foundation
     print(
       "PASS: group membership, ambiguous session, paused bot, spoken status and stale confirmation")
     let sample =
-      "Hold production, tell OneTake to preserve design, have PartWise run tests, report back."
+      "Hold production. Keep the OneTake design. Actually, navigation can change. Have PartWise run tests and report back."
     attention.directory = Conductor(
       bots: [.init(id: "front", name: "AetherCloud", home: session, paused: false)], groups: [],
       sessions: [chat])
@@ -299,12 +333,27 @@ import Foundation
       callback(
         .init(
           reply: "", summary: sample, intent: sample, clarification: "", action: "propose",
-          recipients: ["bot:OneTake", "bot:PartWise"]))
+          recipients: ["bot:OneTake", "bot:PartWise"],
+          assignments: ["Keep design except navigation.", "Run tests and report back."]))
     }
     voice.startConversation(chatDesk)
     respond?("new topic")
     respond?(sample)
-    precondition(voice.route?.label == "AetherCloud" && prompts.last!.contains(sample))
+    precondition(
+      voice.route?.label == "AetherCloud" && prompts.last!.contains("Hold production")
+        && prompts.last!.contains("OneTake. Keep design except navigation.")
+        && prompts.last!.contains("PartWise. Run tests and report back."))
+    voice.conversationEngine.handler = { _, callback in
+      callback(
+        .init(
+          reply: "", summary: sample, intent: sample, clarification: "", action: "propose",
+          recipients: ["bot:OneTake", "bot:PartWise"],
+          assignments: ["Forward PartWise feedback", "Run tests"]))
+    }
+    respond?("Actually, keep navigation too.")
+    precondition(voice.reviewed == nil && voice.route == nil)
+    respond?("yes")
+    precondition(!attention.sending && voice.reviewed == nil)
     respond?("cancel")
     precondition(!voice.conversation && !attention.sending)
     precondition(
@@ -415,18 +464,150 @@ import Foundation
     precondition(!attention.sending)
     respond?("stop")
     print("PASS: resumed spoken recap and Breathe task list cannot restore an approval")
-    if CommandLine.arguments.contains("--local") {
+    precondition(Voice.stopCommand("Or can stop.") && !Voice.stopCommand("don't stop"))
+    precondition(Voice.productionAction("deploy to production") && !Voice.productionAction(sample))
+    precondition(OwnerAction.protected("Permission to deploy?"))
+    let records = TurnReceipt.pending(scope, file: ledger)
+    precondition(records.count == 2 && records[0].session == session)
+    let correlated = records[0]
+    func envelope(_ result: [String: Any]) -> Data? {
+      try? JSONSerialization.data(withJSONObject: ["ok": true, "result": result])
+    }
+    let actual = correlated.check { args in
+      if args[1] == "wait" {
+        return envelope([
+          "status": "done", "turn": "own", "outcome": "success", "requestId": correlated.request,
+          "orcaSessionId": session,
+        ])
+      }
+      return envelope([
+        "orcaSessionId": session, "kind": "chat",
+        "entries": [
+          ["role": "user", "text": "Report" + WorkspaceRequest.tracking(correlated.work, UUID())],
+          ["role": "assistant", "text": "Verified"],
+          ["role": "user", "text": "Another task about BreatheMCP work " + correlated.work],
+          ["role": "assistant", "text": "Different answer"],
+        ],
+      ])
+    }
+    precondition(actual?.hasSuffix("Verified") == true)
+    precondition(
+      correlated.check { _ in envelope(["requestId": "wrong", "status": "done"]) } == nil)
+    let evidence = Breathe { method, _ in
+      let row: Breathe.Object = [
+        "scope": scope, "id": correlated.work, "status": "done", "title": "Tests",
+      ]
+      if method == "work_search" { return ["work": [row]] }
+      return [
+        "work": row,
+        "events": [
+          [
+            "kind": "evidence", "work_id": correlated.work,
+            "payload": ["level": "implementation", "note": "Built"],
+          ],
+          [
+            "kind": "evidence", "work_id": "other",
+            "payload": ["level": "verification", "note": "Passed"],
+          ],
+        ],
+      ]
+    }
+    precondition(
+      (try? evidence.evidence(scope))
+        == "Tests. Status done. Recorded implementation evidence. Built")
+    print(
+      "PASS: exact receipt, isolated evidence, later unrelated reply, spoken interruption and production hold"
+    )
+    if let offset = CommandLine.arguments.firstIndex(of: "--audio-log") {
+      let dir = URL(fileURLWithPath: CommandLine.arguments[offset + 1]).deletingLastPathComponent()
+      let pipe = SpeechPipeline(resources: dir)!
+      defer { pipe.stop() }
+      var ready = false
+      var final = ""
+      var onset: Date?
+      pipe.receive = { event in
+        if event.kind == "ready" { ready = true }
+        if event.kind == "onset" { onset = Date() }
+        if event.kind == "final" { final = event.text }
+      }
+      let by = Date().addingTimeInterval(15)
+      while !ready && Date() < by { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+      precondition(ready)
+      let file = try Data(contentsOf: dir.appendingPathComponent("voice.raw"))
+      let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+      let clock = Date()
+      var first: Double?
+      for i in stride(from: 0, to: file.count, by: 2048) {
+        let frames = min(2048, file.count - i) / 4
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
+        buf.frameLength = buf.frameCapacity
+        let samples = buf.floatChannelData![0]
+        file.copyBytes(
+          to: UnsafeMutableBufferPointer(start: samples, count: frames), from: i..<(i + frames * 4))
+        if first == nil && (0..<frames).contains(where: { abs(samples[$0]) > 0.01 }) {
+          first = Double(i) / 64000
+        }
+        RunLoop.main.run(until: clock.addingTimeInterval(Double(i + frames * 4) / 64000))
+        pipe.push(buf, id: 123)
+      }
+      while final.isEmpty && Date() < by {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+      }
+      precondition(Voice.stopCommand(final))
+      let latency = onset!.timeIntervalSince(clock) - first!
+      print("Synthetic speech onset to Swift callback:", Int(latency * 1000), "ms")
+      precondition(latency < 0.5)
+      let lines = try String(contentsOfFile: CommandLine.arguments[offset + 1], encoding: .utf8)
+        .split(separator: "\n")
+      let statements = try lines.compactMap { line -> String? in
+        let event = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+        return event["kind"] as? String == "final" ? event["text"] as? String : nil
+      }
+      for text in statements {
+        if !resumedVoice.conversation { waitForReply { resumedVoice.startConversation(chatDesk) } }
+        if Voice.stopCommand(text) {
+          respond?(text)
+          precondition(!resumedVoice.conversation)
+        } else if Conductor.key(text).contains("tasks") {
+          let ask = respond
+          waitForReply { ask?(text) }
+          precondition(prompts.last!.contains("planned"))
+        }
+      }
+      precondition(!attention.sending && !resumedVoice.conversation)
+      print(
+        "PASS: synthetic speech to local recognition to spoken task responses and cancellation")
+    }
+    for (flag, mode) in [("--local", ConversationMode.local), ("--luna", .hosted)]
+    where CommandLine.arguments.contains(flag) {
       let engine = ConversationEngine()
+      if mode == .local { engine.prepareLocal() }
+      defer { engine.closeLocal() }
+      RunLoop.main.run(until: Date().addingTimeInterval(1.2))
       var done = false
+      var received = false
       engine.run(
-        .local, ConversationRequest(purpose: .brainstorm, summary: "", recent: "Say hello.")
+        mode,
+        ConversationRequest(purpose: .brainstorm, summary: "", recent: sample, conducting: true)
       ) { result in
         print(
-          result == nil ? "Local Qwen unavailable. No hosted fallback." : "Local Qwen answered.")
-        done = true
+          result == nil
+            ? mode.rawValue + " unavailable. No fallback."
+            : mode.rawValue + " " + (result?.action ?? "") + " "
+              + (result?.recipients ?? []).joined(separator: ", ") + " " + (result?.intent ?? ""))
+        let names = result?.recipients?.map { String($0.split(separator: ":").last ?? "") } ?? []
+        received = true
+        print("Assignments", result?.assignments ?? [], result?.clarification ?? "")
+        if let brief = result?.coordination(for: names) { print(brief) }
+        fflush(stdout)
+        done =
+          result?.action == "propose" && Set(names) == Set(["OneTake", "PartWise"])
+          && result?.coordination(for: names)?.lowercased().contains("navigation") == true
       }
       let deadline = Date().addingTimeInterval(50)
-      while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+      while !received && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+      }
       precondition(done)
     }
     if CommandLine.arguments.contains("--routing") {
@@ -462,6 +643,13 @@ import Foundation
       if !done { throw CocoaError(.coderInvalidValue) }
     }
     if CommandLine.arguments.contains("--live") {
+      for topic in ["projects", "workspaces"] {
+        print(topic, "pages:", Conductor.inventory(topic)?.count ?? 0)
+      }
+      let local = Breathe()
+      print(
+        "Breathe local resume:", (try? local.resume(scope)) != nil, "task list:",
+        (try? local.tasks(scope)) != nil)
       guard let feed = AgentFeed.read() else { fatalError("Cannot read Orca") }
       let directory = Conductor.read(feed.result.agents)
       print("Directory:", directory.bots.count, "bots,", directory.groups.count, "groups")

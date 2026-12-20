@@ -111,6 +111,9 @@ struct AgentFeed: Decodable {
     return feed
   }
   static func call(_ args: [String]) -> Data? {
+    if DesktopRuntime.enabled && args.first == "agent" && args.count > 1 && args[1] != "launch" {
+      return DesktopRuntime.agent(args)
+    }
     let p = Process()
     let pipe = Pipe()
     guard
@@ -169,6 +172,7 @@ final class Attention: ObservableObject {
   @Published var sessions: [AgentFeed.Agent] = []
   @Published var sending = false
   @Published var delivery = ""
+  var inbox: [DesktopRuntime.Item]?
   func send(_ review: DispatchReview, completion: ((String) -> Void)? = nil) {
     let raw = review.source ?? review.prompt
     guard !sending, let desk, desk.book.folder == review.folder, desk.book.draft == raw
@@ -246,11 +250,17 @@ final class Attention: ObservableObject {
       DispatchQueue.global(qos: .utility).async {
         let feed = AgentFeed.read()
         let directory = feed.map { Conductor.read($0.result.agents) }
+        let inbox =
+          DesktopRuntime.enabled ? directory.flatMap { DesktopRuntime.items($0.bots) } : nil
         DispatchQueue.main.async {
           self.polling = false
           self.unavailable = feed == nil || feed?.result.truncated == true
           if let feed, let directory {
             self.directory = directory
+            if let inbox {
+              voice.receiveInbox(inbox.filter { self.inbox?.contains($0) != true })
+            }
+            self.inbox = inbox
             if !self.unavailable {
               voice.observe(feed, desk) { self.announced.insert($0) }
             }

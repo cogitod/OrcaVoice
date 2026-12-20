@@ -1,3 +1,4 @@
+import { voiceMenuItems, revealInstalledVoice } from '../ipc/voice-conductor'
 import { BrowserWindow, Menu, app } from 'electron'
 import { getEffectiveKeybindingsForAction } from '../../shared/keybindings/effective'
 import type { KeybindingActionId, KeybindingOverrides } from '../../shared/keybindings/types'
@@ -123,6 +124,7 @@ function buildAndApplyMenu(options: RegisterAppMenuOptions): void {
       labeledAppMenuRole('about', 'menu.about', 'About Orca'),
       checkForUpdatesItem,
       settingsItem,
+      ...voiceMenuItems(),
       { type: 'separator' },
       labeledAppMenuRole('services', 'menu.services', 'Services'),
       { type: 'separator' },
@@ -307,7 +309,9 @@ function buildAndApplyMenu(options: RegisterAppMenuOptions): void {
     helpMenu
   ]
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  const menu = Menu.buildFromTemplate(template)
+  Menu.setApplicationMenu(menu)
+  revealInstalledVoice(menu)
 }
 
 let lastRegisterOptions: RegisterAppMenuOptions | null = null

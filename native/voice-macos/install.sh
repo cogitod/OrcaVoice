@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 root="$HOME/Applications"
+if [[ "${1:-}" == --desktop ]]; then root="$PWD/.build"; fi
 if [[ "${1:-}" == --stage ]]; then root="$root/.orca-voice-stage"; fi
 target="$root/Orca Voice.app"
 mkdir -p "$root"
@@ -17,7 +18,9 @@ cp ../../resources/build/icon.icns "$bundle/Contents/Resources/"
 cp Info.plist "$bundle/Contents/"
 build=()
 if command -v one-build >/dev/null; then build=(one-build); fi
-${build[@]+"${build[@]}"} xcrun swiftc -swift-version 5 -parse-as-library Tasks.swift Breathe.swift Conductor.swift Conversation.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
+${build[@]+"${build[@]}"} ../../node_modules/.bin/esbuild speech-worker.mjs --bundle --platform=node --format=esm --outfile="$bundle/Contents/Resources/worker.mjs"
+node -p 'process.execPath' > "$bundle/Contents/Resources/node.path"
+${build[@]+"${build[@]}"} xcrun swiftc -swift-version 5 -parse-as-library SpeechPipeline.swift Runtime.swift Tasks.swift Breathe.swift Conductor.swift Conversation.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
 codesign --sign - "$bundle"
 codesign --verify --strict "$bundle"
 mv "$bundle" "$target"

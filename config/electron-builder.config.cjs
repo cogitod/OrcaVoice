@@ -839,6 +839,15 @@ module.exports = {
         context.packager
       )
       await signMacStandaloneHelper(menuBarApp, 'Orca Menu Bar app', context.packager)
+      const voiceApp = join(resourcesDir, 'Orca Voice.app')
+      if (existsSync(voiceApp)) {
+        await signMacStandaloneHelper(
+          join(voiceApp, 'Contents', 'MacOS', 'OrcaVoice'),
+          'OrcaVoice',
+          context.packager
+        )
+        await signMacStandaloneHelper(voiceApp, 'Orca Voice app', context.packager)
+      }
       await signMacStandaloneHelper(
         join(resourcesDir, '..', 'MacOS', 'orca-notification-status'),
         'orca-notification-status',
@@ -1006,6 +1015,9 @@ module.exports = {
         from: 'native/menu-bar-macos/.build/release/Orca Menu Bar.app',
         to: 'Orca Menu Bar.app'
       },
+      ...(existsSync('native/voice-macos/.build/Orca Voice.app')
+        ? [{ from: 'native/voice-macos/.build/Orca Voice.app', to: 'Orca Voice.app' }]
+        : []),
       featureWallResources
     ],
     // macOS 26 UNUserNotificationCenter aborts helpers launched from Resources; execute from Contents/MacOS (#7929).

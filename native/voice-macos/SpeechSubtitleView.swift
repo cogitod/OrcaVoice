@@ -323,7 +323,7 @@ struct SpeechSubtitleView: View {
         if backToVoice == nil && current == nil && attention.answering == nil && !attention.sending
         {
           Menu {
-            ForEach(ConversationMode.allCases, id: \.self) { choice in
+            ForEach([ConversationMode.capture, .hosted], id: \.self) { choice in
               Button(choice.rawValue) {
                 voice.mode = choice
                 startVoice = true
@@ -576,7 +576,6 @@ struct VoicePanel: View {
   @ObservedObject var attention: Attention
   var resize: (CGSize) -> Void = { _ in }
   @State private var details = false
-  @AppStorage("localConductor") private var local = false
 
   var active: Bool { voice.conversation || voice.listening || attention.answering != nil }
   var status: String {
@@ -605,7 +604,7 @@ struct VoicePanel: View {
     }
     voice.hush()
     voice.conducting = true
-    voice.mode = local ? .local : .hosted
+    voice.mode = .hosted
     voice.continuous = true
     voice.startConversation(desk)
   }
@@ -625,7 +624,7 @@ struct VoicePanel: View {
             VStack(alignment: .leading, spacing: 1) {
               Text(status).font(.system(size: 13, weight: .semibold))
               if !active {
-                Text(local ? "On this Mac" : "ChatGPT · Luna").font(.caption2).foregroundStyle(
+                Text("GPT Luna").font(.caption2).foregroundStyle(
                   .secondary)
               }
             }
@@ -634,13 +633,11 @@ struct VoicePanel: View {
             if active { Image(systemName: "stop.fill").font(.caption) }
           }.padding(.horizontal, 12).frame(height: 52).contentShape(Rectangle())
         }.buttonStyle(.plain)
-          .accessibilityLabel(active ? "Stop voice" : "Talk to Orca")
+          .accessibilityLabel(active ? "Stop voice" : status)
           .help(
             active
               ? "Stop listening and speaking"
-              : "Start continuous conversation. "
-                + (local
-                  ? "Uses local Qwen." : "ChatGPT receives speech transcripts and uses quota."))
+              : "Start continuous conversation. GPT Luna receives transcripts and uses quota.")
         if !caption.isEmpty {
           Divider().padding(.horizontal, 14)
           Text(caption).font(.system(size: 14)).lineSpacing(3).lineLimit(6)
@@ -656,7 +653,6 @@ struct VoicePanel: View {
       .overlay(alignment: .top) { WindowDragHandle().frame(width: 70, height: 8) }
       .preferredColorScheme(.dark).fixedSize()
       .contextMenu {
-        Toggle("Use local Qwen", isOn: $local).disabled(active)
         Toggle("Announce blockers", isOn: $attention.alerts)
         Button("History and manual controls") {
           voice.conducting = false
