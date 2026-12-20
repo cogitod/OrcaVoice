@@ -17,10 +17,7 @@ struct VoiceSettingsView: View {
   @AppStorage("hybridLimit") private var limit = 1
   @AppStorage("voiceCloudContext") private var cloudAllowed = false
   @State private var search = ""
-  @State private var language = ""
-  @State private var accent = ""
   @State private var quality = ""
-  @State private var backend = ""
   @State private var favoritesOnly = false
   @State private var compare = [NativeVoice]()
   @State private var sample = 0
@@ -32,7 +29,6 @@ struct VoiceSettingsView: View {
   @State private var login = SMAppService.mainApp.status == .enabled
   @State private var error = ""
   @AppStorage("speechVoice") private var identifier = ""
-  @AppStorage("speechLanguage") private var locale = "en-US"
   @AppStorage("speechRate") private var rate = 0.5
   @AppStorage("speechVolume") private var volume = 1.0
   @AppStorage("voiceStyle") private var style = "Balanced"
@@ -64,8 +60,7 @@ struct VoiceSettingsView: View {
   private var filtered: [NativeVoice] {
     let liked = stars
     return voices.filter { v in
-      (language.isEmpty || language == v.base) && (accent.isEmpty || accent == v.region)
-        && (quality.isEmpty || quality == v.quality) && (backend.isEmpty || backend == v.backend)
+      (quality.isEmpty || quality == v.quality)
         && (!favoritesOnly || liked.contains(v.id))
         && (search.isEmpty
           || "\(v.name) \(v.language) \(v.id)".localizedCaseInsensitiveContains(search))
@@ -87,13 +82,12 @@ struct VoiceSettingsView: View {
   private func play(_ queue: [NativeVoice], check: Bool = false, scriptOverride: String? = nil) {
     let script = scriptOverride ?? text
     let prefs = SpeechSettings(
-      identifier: "", language: "", rate: Float(rate), volume: Float(volume))
+      rate: Float(rate), volume: Float(volume))
     func next(_ i: Int) {
       guard i < queue.count, !locked else { return }
       var p = prefs
       p.identifier = queue[i].id
-      p.language = queue[i].language
-      speaker.speak(p.utterance(script, preview: true), settings: p, check: check) { ok in
+      speaker.speak(p.utterance(script), settings: p, check: check) { ok in
         if ok { next(i + 1) }
       }
     }
@@ -110,9 +104,8 @@ struct VoiceSettingsView: View {
       }.help("Favorite")
       VStack(alignment: .leading) {
         Text(v.name).fontWeight(.medium)
-        Text("\(v.language) · \(v.quality) · \(v.backend) · \(speaker.results[v.id] ?? "Untested")")
+        Text("\(v.language) · \(v.quality) · \(speaker.results[v.id] ?? "Untested")")
           .font(.caption).foregroundStyle(.secondary)
-        if v.ambiguous { Text("Duplicate system name · Siri variant unverified").font(.caption) }
       }.help(v.id)
       Spacer()
       Picker(
@@ -135,7 +128,6 @@ struct VoiceSettingsView: View {
         locked || volume == 0)
       Button(identifier == v.id ? "Selected" : "Use") {
         identifier = v.id
-        locale = v.language
       }.disabled(locked || identifier == v.id)
     }.buttonStyle(.bordered).controlSize(.small)
   }
@@ -147,32 +139,28 @@ struct VoiceSettingsView: View {
     func rank(_ v: NativeVoice) -> Int {
       if v.id == identifier { return 0 }
       if liked.contains(v.id) { return 1 }
-      if v.base == "en" && v.ambiguous { return 2 }
-      if v.base == "en" && ["Enhanced", "Premium"].contains(v.quality) { return 3 }
-      if v.language == locale && v.quality == "Compact" { return 4 }
-      if v.base == "en" && v.quality == "Compact" { return 5 }
-      return v.base == "en" ? 6 : 7
+      return 2
     }
-    var seen = Set<String>()
-    let unique = choices.sorted { (rank($0), $0.name, $0.id) < (rank($1), $1.name, $1.id) }
-      .filter { seen.insert($0.name + $0.language).inserted }
-    return allVoices || !search.isEmpty ? unique : Array(unique.prefix(4))
+    let sorted = choices.sorted { rank($0) < rank($1) }
+    return allVoices || !search.isEmpty ? sorted : Array(sorted.prefix(4))
   }
   private var simple: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("Choose a voice").font(.headline)
+        Text("US English voices").font(.headline)
         Spacer()
         if speaker.active && !locked { Button("Stop") { speaker.stop() } }
       }
-      TextField("Find a voice", text: $search)
+      if voices.count > 4 || !search.isEmpty {
+        TextField("Find a voice", text: $search)
+      }
       ScrollView {
         LazyVStack(spacing: 10) {
           ForEach(shortlist) { v in
             HStack {
               VStack(alignment: .leading) {
                 Text(v.name.components(separatedBy: " (").first ?? v.name).fontWeight(.medium)
-                Text(Locale.current.localizedString(forIdentifier: v.language) ?? v.language)
+                Text("English (US) · \(v.quality)")
                   .font(.caption).foregroundStyle(.secondary)
               }
               Spacer()
@@ -182,14 +170,26 @@ struct VoiceSettingsView: View {
               }.accessibilityLabel("Listen to " + v.name)
               Button(identifier == v.id ? "Selected" : "Use") {
                 identifier = v.id
-                locale = v.language
               }.frame(minWidth: 68).disabled(identifier == v.id)
             }.disabled(locked)
             Divider()
           }
+          if search.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(voices.isEmpty ? "Download a voice to hear replies" : "Add more voices")
+                .fontWeight(.medium)
+              Text("In System Settings → Accessibility → Read & Speak, click ⓘ beside System voice and choose English (US).")
+              Text("Look for Ava or Zoe (Premium), or Nathan, Evan, Allison or Tom (Enhanced).")
+                .foregroundStyle(.secondary)
+              Button("Refresh voices") { refresh() }
+            }.font(.callout).fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          } else if shortlist.isEmpty {
+            Text("No installed voices match.").foregroundStyle(.secondary)
+          }
         }.padding(.horizontal, 4)
       }
-      if !allVoices && search.isEmpty { Button("All voices") { allVoices = true } }
+      if voices.count > 4 && !allVoices && search.isEmpty { Button("All voices") { allVoices = true } }
       if locked {
         Text("Stop listening to change your voice.").font(.caption)
       } else if speaker.status.contains("Failed") || speaker.status.contains("Fallback") {
@@ -217,27 +217,21 @@ struct VoiceSettingsView: View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
         TextField("Search voices or identifiers", text: $search)
-        filter("Language", \.base, $language)
-        filter("Accent", \.region, $accent)
         filter("Quality", \.quality, $quality)
-        filter("Engine", \.backend, $backend)
         Toggle("Favorites", isOn: $favoritesOnly)
       }
       HStack {
         Text(
-          identifier.isEmpty
-            ? "Automatic · \(locale.isEmpty ? "detect language" : locale)"
-            : (voices.contains { $0.id == identifier } ? identifier : "Unavailable · " + identifier)
+          voices.contains { $0.id == identifier } ? identifier : "Automatic · US English"
         ).lineLimit(1)
         Spacer()
         Button("Automatic") {
           identifier = ""
-          locale = ""
         }.disabled(locked)
         Button("Refresh") { refresh() }
       }
       Text(
-        "Listed locally · installation unverified until tested. Downloads are managed in System Settings."
+        "US English only. Download Premium or Enhanced voices in Accessibility → Read & Speak."
       ).font(.caption).foregroundStyle(.secondary)
       ScrollView {
         LazyVStack(spacing: 8) {
@@ -500,6 +494,9 @@ struct VoiceSettingsView: View {
     }.padding().frame(width: advanced ? 740 : 410, height: advanced ? 560 : allVoices ? 540 : 470)
       .background(Color(nsColor: .windowBackgroundColor))
       .onAppear { refresh() }
+      .onReceive(NotificationCenter.default.publisher(
+        for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)
+      ) { _ in refresh() }
       .task { signedIn = await Task.detached { ConversationEngine.subscriptionCLI() != nil }.value }
       .onDisappear {
         trial.stop()

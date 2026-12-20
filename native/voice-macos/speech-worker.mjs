@@ -32,7 +32,14 @@ const vadModel = await lib.TranscribeModel.load(silero)
 const session = model.createSession({ nThreads: 4 })
 const vad = vadModel.createVadSession({ nThreads: 1 })
 const live = model.capabilities.supportsStreaming
+const frameMs = vadModel.vadInfo.frameSamples / 16
+const unfinished =
+  /\b(and|but|or|because|actually|so|then|the|to|that['’]s|i['’]m|i want to|can you|if|with|uh|um)[.,…]?$/i
+let prefix = ''
+let segment = 0
 let id = -1,
+  confirmed = false,
+  extending = false,
   frames = [],
   length = 0,
   voiced = 0,
@@ -41,15 +48,15 @@ let id = -1,
   stream = null,
   last = ''
 function emit(kind, text = '', timing = {}) {
-  process.stdout.write(`${JSON.stringify({ id, kind, text, ...timing })}\n`)
+  process.stdout.write(`${JSON.stringify({ id, segment, kind, text, ...timing })}\n`)
 }
 function reset() {
   stream?.reset()
   stream = null
   frames = []
   length = voiced = quiet = 0
-  open = false
-  last = ''
+  confirmed = extending = open = false
+  prefix = last = ''
 }
 emit('ready', file.split('/').at(-2) + (live ? ' · streaming' : ' · pause'))
 for await (const line of createInterface({ input: process.stdin })) {
@@ -70,16 +77,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { probs } = await vad.streamFeed(samples)
   for (const p of probs) {
     if (p >= 0.5) {
+      extending = false
       voiced++
       quiet = 0
     } else if (p < 0.35) {
       quiet++
       if (!open && quiet >= 3) {
+        if (voiced) {
+          emit('noise', '', {
+            detection: Math.round(voiced * frameMs)
+          })
+        }
         voiced = 0
       }
     }
   }
-  const frameMs = vadModel.vadInfo.frameSamples / 16
   if (!open && voiced < (input.onset ?? 3)) {
     while (length > 6400 && frames.length > 1) {
       length -= frames.shift().length
@@ -87,11 +99,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   if (!open) {
+    segment++
     open = true
     emit('onset', '', { detection: Math.round(voiced * frameMs) })
     if (live) {
       stream = await session.stream({ timestamps: 'none' })
     }
+  }
+  if (!confirmed && voiced >= (input.onset ?? 3) + 2) {
+    confirmed = true
+    emit('speech', '', { detection: Math.round(voiced * frameMs) })
   }
   if (stream) {
     for (const audio of frames) {
@@ -101,16 +118,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text = stream.text.full.trim()
     if (text && last !== text) {
       last = text
-      emit('partial', text)
+      emit('partial', prefix + text)
     }
   }
-  const trailing = /\b(and|but|or|because|actually|so|then|the|to)$/i.test(last)
-  const pause = input.pause || (trailing || length > 96000 ? 850 : 550)
+  const pause =
+    input.pause || (extending || unfinished.test(last) ? 1500 : length > 96000 ? 850 : 550)
   if (quiet * frameMs < pause && length < 320000) {
     continue
   }
+
   const started = performance.now()
-  let text
+  let text, confidence
   if (stream) {
     await stream.finalize()
     text = stream.text.full.trim()
@@ -121,9 +139,51 @@ for await (const line of createInterface({ input: process.stdin })) {
       audio.set(frame, offset)
       offset += frame.length
     }
-    text = (await session.run(audio, { timestamps: 'none' })).text.trim()
+    const result = await session.run(audio, { timestamps: 'none' })
+    text = result.text.trim()
+    const scores = result.segments
+      .map((s) => s.p)
+      .filter((p) => Number.isFinite(p) && p >= 0 && p <= 1)
+    if (scores.length) {
+      confidence = scores.reduce((a, b) => a + b, 0) / scores.length
+    }
+    // Pause-only models need a provisional decode before deciding to wait.
+    if (!input.pause && unfinished.test(text) && quiet * frameMs < 1500 && length < 320000) {
+      extending = true
+      emit('partial', prefix + text)
+      continue
+    }
   }
-  emit('final', text, {
+  // Decoder chunk boundaries are not conversational turn boundaries.
+  if (
+    length >= 320000 &&
+    quiet * frameMs < pause &&
+    confirmed &&
+    (confidence === undefined || confidence >= 0.35)
+  ) {
+    if (text) {
+      prefix += `${text} `
+    }
+    emit('partial', prefix.trim())
+    frames = []
+    length = 0
+    last = ''
+    stream = live ? await session.stream({ timestamps: 'none' }) : null
+    continue
+  }
+  text = (prefix + text).trim()
+  const reason =
+    voiced * frameMs < 128
+      ? 'short'
+      : confidence < 0.35
+        ? 'confidence'
+        : !text
+          ? 'empty'
+          : undefined
+  emit(reason ? 'rejected' : 'final', reason ? '' : text, {
+    reason,
+    confidence,
+    detection: Math.round(voiced * frameMs),
     silence: Math.round(quiet * frameMs),
     decode: Math.round(performance.now() - started)
   })

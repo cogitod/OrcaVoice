@@ -56,7 +56,7 @@ import Foundation
           }
           summary = response.summary
           model = sinceEnd()
-          let prefs = SpeechSettings(language: "en-US")
+          let prefs = SpeechSettings()
           tts.speak(prefs.utterance(response.reply), settings: prefs) { _ in done = true }
         }
       }
@@ -77,6 +77,28 @@ import Foundation
       tts.stop()
     }
     print(session.latency, "of", clips.count, "synthetic clips, output muted")
+  }
+  static func checkSpeechTurns() {
+    var turn = SpeechTurn()
+    func event(_ segment: Int, _ kind: String, _ text: String) -> SpeechPipeline.Event {
+      .init(id: 1, segment: segment, reason: nil, confidence: nil, kind: kind, text: text,
+        silence: nil, decode: nil, detection: nil)
+    }
+    turn.playing("I will check on your project.")
+    precondition(turn.begin(1))
+    turn.stopped()
+    precondition(turn.echo("Check on your project."))
+    precondition(turn.echo("I will check on the project."))
+    precondition(!turn.echo("Wait, change that."))
+    precondition(turn.accepts(event(1, "partial", "Go ahead")) && turn.active)
+    precondition(turn.accepts(event(1, "final", "Go ahead and wait")) && !turn.active)
+    precondition(!turn.accepts(event(1, "final", "Go ahead")))
+    precondition(!turn.begin(1) && turn.begin(2))
+    precondition(!turn.accepts(event(1, "final", "Yes")) && turn.active)
+    precondition(turn.accepts(event(2, "rejected", "")) && !turn.active)
+    precondition(SpeechTurn.incidental("That’s") && SpeechTurn.incidental("Okay."))
+    precondition(!SpeechTurn.incidental("That's what I wanted."))
+    print("PASS: playback leakage, incomplete turns, stale and duplicate finals")
   }
   static func main() throws {
     if let i = CommandLine.arguments.firstIndex(of: "--latency") {
@@ -106,13 +128,13 @@ import Foundation
       engine.outputVolume = CommandLine.arguments.contains("--audible") ? 1 : 0
       let catalog = NativeVoice.discover()
       print("Catalog", catalog.count)
-      let voices = catalog.filter {
-        $0.language == "en-US" && $0.backend == "AVSpeech" && $0.name == "Samantha"
-          || $0.backend == "say" && ($0.name.hasPrefix("Tara") || $0.name.hasPrefix("Aman"))
-      }
+      precondition(catalog.allSatisfy {
+        $0.language == "en-US" && ["Premium", "Enhanced"].contains($0.quality)
+      })
+      print(catalog.map { $0.id })
       func run(_ id: String, check: Bool) -> Bool {
         var result: Bool?
-        let prefs = SpeechSettings(identifier: id, language: "en-US")
+        let prefs = SpeechSettings(identifier: id)
         engine.speak(
           prefs.utterance("Good morning. Would you like to continue where we left off?"),
           settings: prefs, check: check
@@ -124,9 +146,16 @@ import Foundation
         print(id, engine.status, engine.results[id] ?? "")
         return result == true
       }
-      for voice in voices { precondition(run(voice.id, check: true)) }
-      precondition(!run("say:MissingXYZ", check: true))
-      precondition(run("say:MissingXYZ", check: false) && engine.status.contains("Fallback"))
+      precondition(!run("com.apple.speech.synthesis.voice.Bahh", check: true))
+      precondition(!run("com.apple.voice.compact.en-US.Samantha", check: true))
+      precondition(!run("say:Bells", check: true))
+      if let first = catalog.first {
+        precondition(run(first.id, check: true))
+        precondition(run("say:Bells", check: false) && engine.actual.contains(first.id))
+      } else {
+        precondition(!run("", check: false))
+        precondition(!run("say:Bells", check: false))
+      }
       return
     }
     if CommandLine.arguments.contains("--compare-models") {
@@ -184,6 +213,7 @@ import Foundation
       precondition(done.wait(timeout: .now() + 15) == .success)
       return
     }
+    checkSpeechTurns()
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -424,6 +454,7 @@ import Foundation
     precondition(SpokenControl.listen("We should just listen to the interview.") == nil)
     precondition(SpokenControl.listen("Please don’t respond yet.") == "")
     precondition(SpokenControl.listen("Let me finish.") == "")
+    precondition(SpokenControl.listen("So just listen. Keep the animation.") == "Keep the animation.")
     respond?(
       "I have several things I want to discuss. Just listen for now, and I'll tell you when I'm finished."
     )

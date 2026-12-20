@@ -3,48 +3,24 @@ import Foundation
 
 struct NativeVoice: Identifiable, Hashable {
   let id, name, language, quality: String
-  var ambiguous = false
-  var backend: String { id.hasPrefix("say:") ? "say" : "AVSpeech" }
-  var region: String { Locale(identifier: language).region?.identifier ?? "—" }
-  var base: String { String(language.prefix { $0 != "-" }) }
-
-  static func parse(_ listing: String) -> [NativeVoice] {
-    var rows = [String: NativeVoice]()
-    for line in listing.split(separator: "\n") {
-      let fields = line.prefix { $0 != "#" }.split(whereSeparator: \.isWhitespace)
-      guard fields.count > 1, let code = fields.last, code.contains("_") else { continue }
-      let name = fields.dropLast().joined(separator: " ")
-      let id = "say:" + name
-      rows[id] = NativeVoice(
-        id: id, name: name, language: code.replacingOccurrences(of: "_", with: "-"),
-        quality: "Unspecified", ambiguous: rows[id] != nil)
-    }
-    return Array(rows.values)
+  static func eligible(_ voice: AVSpeechSynthesisVoice) -> Bool {
+    voice.language == "en-US" && voice.identifier.hasPrefix("com.apple.voice.")
+      && (voice.quality == .premium || voice.quality == .enhanced)
   }
 
-  static func sayVoices() -> [NativeVoice] {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    process.arguments = ["-v", "?"]
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    do { try process.run() } catch { return [] }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    return process.terminationStatus == 0 ? parse(String(decoding: data, as: UTF8.self)) : []
+  static var available: [AVSpeechSynthesisVoice] {
+    AVSpeechSynthesisVoice.speechVoices().filter(eligible).sorted {
+      if $0.quality != $1.quality { return $0.quality.rawValue > $1.quality.rawValue }
+      return ($0.name, $0.identifier) < ($1.name, $1.identifier)
+    }
   }
 
   static func discover() -> [NativeVoice] {
-    let voices = AVSpeechSynthesisVoice.speechVoices().map { v in
+    available.map { v in
       NativeVoice(
         id: v.identifier, name: v.name, language: v.language,
-        quality: v.quality == .premium
-          ? "Premium"
-          : v.quality == .enhanced
-            ? "Enhanced" : v.identifier.contains(".compact.") ? "Compact" : "Default")
+        quality: v.quality == .premium ? "Premium" : "Enhanced")
     }
-    return (voices + sayVoices()).sorted { ($0.name, $0.id) < ($1.name, $1.id) }
   }
 }
 
@@ -57,7 +33,6 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
   @Published private(set) var active = false
   var event: ((String) -> Void)?
   private var synth = AVSpeechSynthesizer()
-  private var process: Process?
   private var player: AVAudioPlayer?
   private var line: AVSpeechUtterance?
   private var completion: ((Bool) -> Void)?
@@ -72,10 +47,16 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
   private var elapsed: Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
   var outputVolume: Float = 1
 
+  func pauseForSpeech() -> Bool {
+    active && !checking && synth.pauseSpeaking(at: .immediate)
+  }
+
+  func resumeAfterNoise() -> Bool {
+    active && !checking && synth.continueSpeaking()
+  }
+
   func stop() {
     ticket = UUID()
-    if process?.isRunning == true { process?.terminate() }
-    process = nil
     player?.stop()
     player = nil
     line = nil
@@ -115,9 +96,7 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
         self.finish(false)
       }
     }
-    if requested.hasPrefix("say:") {
-      renderSay(utterance.speechString, token)
-    } else if !requested.isEmpty && utterance.voice?.identifier != requested {
+    if !requested.isEmpty && utterance.voice?.identifier != requested {
       recover()
     } else {
       startAV()
@@ -126,8 +105,6 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
 
   private func stopAndRetry() {
     ticket = UUID()
-    if process?.isRunning == true { process?.terminate() }
-    process = nil
     synth.stopSpeaking(at: .immediate)
     let token = ticket
     recover()
@@ -151,11 +128,11 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
   }
 
   private func startAV() {
-    guard let line else {
+    guard let line, let voice = line.voice, NativeVoice.eligible(voice) else {
       finish(false)
       return
     }
-    actual = "AVSpeech · " + (line.voice?.identifier ?? "system")
+    actual = "AVSpeech · " + voice.identifier
     synth.delegate = self
     if !checking {
       line.volume *= outputVolume
@@ -174,50 +151,6 @@ final class NativeSpeech: NSObject, ObservableObject, AVAudioPlayerDelegate,
       DispatchQueue.main.async {
         guard let self, self.ticket == token else { return }
         self.play(data)
-      }
-    }
-  }
-
-  private func renderSay(_ text: String, _ token: UUID) {
-    let prefs = settings
-    DispatchQueue.global(qos: .userInitiated).async {
-      let voice = NativeVoice.sayVoices().first { $0.id == prefs.identifier }
-      DispatchQueue.main.async {
-        guard token == self.ticket else { return }
-        guard let voice else {
-          self.recover()
-          return
-        }
-        self.actual = voice.id + (voice.ambiguous ? " · variant unverified" : "")
-        let audio = RenderedAudio()
-        let task = Process()
-        let pipe = Pipe()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        task.arguments = [
-          "-v", voice.name, "-r", String(Int(max(80, min(400, prefs.rate * 360)))),
-          "-o", audio.url.path, "-f", "-",
-        ]
-        task.standardError = FileHandle.nullDevice
-        task.standardInput = pipe
-        task.terminationHandler = { task in
-          let data = task.terminationStatus == 0 ? audio.read() : nil
-          DispatchQueue.main.async {
-            guard self.ticket == token else { return }
-            self.process = nil
-            self.play(data)
-          }
-        }
-        do { try task.run() } catch {
-          self.recover()
-          return
-        }
-        self.process = task
-        DispatchQueue.global().async {
-          let handle = pipe.fileHandleForWriting
-          defer { try? handle.close() }
-          let plain = text.replacingOccurrences(of: "[[", with: "[ [")
-          try? handle.write(contentsOf: Data(plain.utf8))
-        }
       }
     }
   }

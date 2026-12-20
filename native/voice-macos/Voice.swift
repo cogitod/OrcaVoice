@@ -1,10 +1,9 @@
 import AVFoundation
-import NaturalLanguage
 import Speech
 
 struct SpeechSettings {
+  let language = "en-US"
   var identifier = ""
-  var language = ""
   var rate = AVSpeechUtteranceDefaultSpeechRate
   var volume: Float = 1
 
@@ -12,40 +11,18 @@ struct SpeechSettings {
     let prefs = UserDefaults.standard
     return SpeechSettings(
       identifier: prefs.string(forKey: "speechVoice") ?? "",
-      language: prefs.string(forKey: "speechLanguage") ?? "en-US",
       rate: (prefs.object(forKey: "speechRate") as? NSNumber)?.floatValue
         ?? AVSpeechUtteranceDefaultSpeechRate,
       volume: (prefs.object(forKey: "speechVolume") as? NSNumber)?.floatValue ?? 1)
   }
 
-  func utterance(_ text: String, preview: Bool = false) -> AVSpeechUtterance {
+  func utterance(_ text: String) -> AVSpeechUtterance {
     let line = AVSpeechUtterance(string: text)
     line.rate = min(
       AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, rate))
     line.volume = min(1, max(0, volume))
-    let selected =
-      identifier.isEmpty || identifier.hasPrefix("say:")
-      ? nil : AVSpeechSynthesisVoice(identifier: identifier)
-    if identifier.hasPrefix("say:") { return line }
-    var locale = language
-    if locale.isEmpty && !preview && text.count >= 12 {
-      let detector = NLLanguageRecognizer()
-      detector.processString(text)
-      if let best = detector.languageHypotheses(withMaximum: 1).first, best.value >= 0.65 {
-        locale = best.key.rawValue
-      }
-    }
-    func matches(_ voice: AVSpeechSynthesisVoice) -> Bool {
-      locale.isEmpty || voice.language == locale || voice.language.hasPrefix(locale + "-")
-    }
-    if let selected, matches(selected) {
-      line.voice = selected
-    } else if !locale.isEmpty {
-      let options = AVSpeechSynthesisVoice.speechVoices().filter(matches)
-      let best = options.filter { $0.quality == .premium || $0.quality == .enhanced }
-        .max { $0.quality.rawValue < $1.quality.rawValue }
-      line.voice = best ?? AVSpeechSynthesisVoice(language: locale) ?? options.first
-    }
+    let voices = NativeVoice.available
+    line.voice = voices.first { $0.identifier == identifier } ?? voices.first
     return line
   }
 }
@@ -172,6 +149,7 @@ final class Voice: NSObject, ObservableObject {
   }
 
   private func track(_ job: Job, _ desk: Desk) {
+    session.mark("dispatch tracked")
     session.dispatches += 1
     pending = job.id
     if conducting && [.running, .waiting].contains(job.phase) {
@@ -196,6 +174,7 @@ final class Voice: NSObject, ObservableObject {
   private func monitorDispatch() {
     guard dialogue == nil else { return }
     interruptOnly = true
+    if listening { end() }
     toggle()
   }
   private func endMonitor() {
@@ -223,7 +202,15 @@ final class Voice: NSObject, ObservableObject {
     self.breathe = breathe
     self.dialogue = dialogue
     super.init()
-    speaker.event = { [weak self] in self?.session.mark($0) }
+    speaker.event = { [weak self] stage in
+      guard let self else { return }
+      if stage == "playback", let line = self.promptUtterance {
+        self.speechTurn.playing(line.speechString)
+      } else if ["stopped", "complete", "speech failed"].contains(stage) {
+        self.speechTurn.stopped()
+      }
+      self.session.mark(stage)
+    }
     conversationEngine.fallback = { [weak self] _ in
       self?.session.mark("fallback to Apple on device")
       self?.notice = "Switched to Apple on device for this reply."
@@ -296,6 +283,8 @@ final class Voice: NSObject, ObservableObject {
   func startConversation(_ desk: Desk) {
     guard !busy, !conversation, attention?.sending != true else { return }
     paused = false
+    speechTurn = SpeechTurn()
+    retriedCapture = false
     session.begin()
     conversationEngine.resetAllowance(
       UserDefaults.standard.object(forKey: "hybridLimit") as? Int ?? 1)
@@ -376,6 +365,8 @@ final class Voice: NSObject, ObservableObject {
     activeDesk = nil
     previousRecipients = []
     resumeChat()
+    if thinking { session.mark("model cancelled") }
+    deferredResult = nil
     conversationEngine.cancel()
     thinking = false
     compiled = ""
@@ -398,6 +389,8 @@ final class Voice: NSObject, ObservableObject {
     cue = ""
     turn = UUID()
     hush()
+    if listening { end() }
+    session.mark("session ended")
   }
   func continueConversation(_ job: Job, _ desk: Desk) -> Bool {
     guard conversation, job.id == pending else { return false }
@@ -584,6 +577,7 @@ final class Voice: NSObject, ObservableObject {
         return
       }
       if let remainder = SpokenControl.listen(words) {
+        session.mark("listening only")
         collecting = true
         pendingBrief = ""
         compiled = ""
@@ -1360,6 +1354,8 @@ final class Voice: NSObject, ObservableObject {
     if dialogue == nil {
       listen("", desk) { [weak self] words, command in
         guard let self else { return }
+        self.session.mark("model superseded")
+        self.deferredResult = nil
         self.conversationEngine.cancel()
         self.thinking = false
         self.handle(words, command, desk)
@@ -1374,12 +1370,12 @@ final class Voice: NSObject, ObservableObject {
     cue = purpose == .compile ? "Preparing your brief…" : "Thinking…"
     session.context = request.recent.count + request.summary.count + request.sourceHistory.count
     session.mark("model request")
-    conversationEngine.converse(mode, request) { [weak self, weak desk] result in
+    session.trace("request", "purpose=\(purpose.rawValue)")
+    let finish: ConversationEngine.Completion = { [weak self, weak desk] result in
       guard let self, let desk, self.turn == token, self.conversation else { return }
       self.session.mark(result == nil ? "model failed" : "model complete")
       self.thinking = false
-      if self.speechStarted || !self.partial.isEmpty { return }
-      self.cancelReply()
+      self.cancelReply(keepCapture: self.conducting)
       guard desk.book.folder == selectedFolder, desk.book.buffer == self.project,
         desk.book.draft == raw
       else {
@@ -1457,13 +1453,28 @@ final class Voice: NSObject, ObservableObject {
           short ? String(result.reply.prefix { !".!?。！？".contains($0) }) : result.reply, desk)
       }
     }
+    conversationEngine.converse(mode, request) { [weak self] result in
+      guard let self, self.turn == token, self.conversation else { return }
+      if self.speechStarted || !self.partial.isEmpty {
+        self.session.mark("result held during speech")
+        self.deferredResult = { finish(result) }
+      } else {
+        finish(result)
+      }
+    }
   }
   @Published var listening = false
   @Published var partial = ""
   @Published var notice = ""
   private var audioObserver: NSObjectProtocol?
+  private var recovery: DispatchWorkItem?
+  private var readyGeneration: Int?
+  private var retriedCapture = false
   private var pipeline: SpeechPipeline?
+  private var deferredResult: (() -> Void)?
+  private var speechTurn = SpeechTurn()
   private var interrupted = false
+  private var playbackPaused = false
   private var speechStarted = false
   private let engine = AVAudioEngine()
   private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -1479,13 +1490,21 @@ final class Voice: NSObject, ObservableObject {
   }
   private var timeout: Timer?
   var busy: Bool { listening || speaker.active || reply != nil }
-  func cancelReply() {
+  func cancelReply(keepCapture: Bool = false) {
     guard reply != nil else { return }
     reply = nil
     promptUtterance = nil
     timeout?.invalidate()
     partial = ""
-    end()
+    if keepCapture && tapped && pipeline != nil && !speechStarted {
+      // Synchronous handoffs can reuse the tap. Close it if no listener took over.
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.reply == nil, !self.interruptOnly, self.listening else { return }
+        self.end()
+      }
+    } else {
+      end()
+    }
     speaker.stop()
   }
   func hush() {
@@ -1494,8 +1513,10 @@ final class Voice: NSObject, ObservableObject {
   }
   func prompt(_ text: String, completion: @escaping (String) -> Void) {
     hush()
+    if listening && reviewed != nil { end() }
     reply = completion
     interrupted = false
+    playbackPaused = false
     if text.isEmpty {
       openMicrophone()
       return
@@ -1503,7 +1524,7 @@ final class Voice: NSObject, ObservableObject {
     let u = SpeechSettings.current.utterance(text)
     promptUtterance = u
     playPrompt(u)
-    if conducting && conversation { toggle() }
+    if conducting && conversation && !listening { toggle() }
   }
   private func playPrompt(_ utterance: AVSpeechUtterance) {
     speaker.speak(utterance) { [weak self] ok in
@@ -1526,22 +1547,31 @@ final class Voice: NSObject, ObservableObject {
     }
   }
   private func openMicrophone() {
-    toggle()
+    if !listening { toggle() }
     resetTimeout()
   }
   private func resetTimeout() {
     timeout?.invalidate()
+    let token = turn
     timeout = Timer.scheduledTimer(
       withTimeInterval: capturing || thinking ? 40 : 16, repeats: false
-    ) { _ in
-      guard self.reply != nil else { return }
+    ) { [weak self] _ in
+      guard let self, self.turn == token, self.reply != nil else { return }
+      if self.speechStarted && self.pipeline != nil {
+        self.resetTimeout()
+        return
+      }
       if !self.renewIdleCapture() { self.fail("Listening timed out. Finalized thoughts kept.") }
     }
   }
   private func renewIdleCapture() -> Bool {
-    guard conversation, (continuous && capturing) || thinking, partial.isEmpty,
+    guard conversation, (continuous && capturing) || collecting || thinking, partial.isEmpty,
       let callback = reply
     else { return false }
+    if pipeline != nil && engine.isRunning {
+      resetTimeout()
+      return true
+    }
     cancelReply()
     reply = callback
     openMicrophone()
@@ -1588,7 +1618,10 @@ final class Voice: NSObject, ObservableObject {
     speaker.speak(SpeechSettings.current.utterance(String(text.prefix(350)))) { _ in }
   }
   private func fail(_ reason: String) {
-    if conversation { stopConversation() } else if reply != nil { cancelReply() } else { end() }
+    if conversation {
+      session.mark("capture failed")
+      stopConversation()
+    } else if reply != nil { cancelReply() } else { end() }
     notice = reason
   }
   @discardableResult func end() -> Bool {
@@ -1598,12 +1631,15 @@ final class Voice: NSObject, ObservableObject {
     }
     speechStarted = false
     generation += 1
+    recovery?.cancel()
+    recovery = nil
     if let audioObserver {
       NotificationCenter.default.removeObserver(audioObserver)
       self.audioObserver = nil
     }
     silence?.invalidate()
     if tapped {
+      if conducting { session.mark("capture stopped") }
       engine.stop()
       engine.inputNode.removeTap(onBus: 0)
       tapped = false
@@ -1651,6 +1687,12 @@ final class Voice: NSObject, ObservableObject {
       return
     }
     pipeline.receive = { [weak self] in self?.receiveSpeech($0) }
+    pipeline.firstBuffer = { [weak self] id in
+      guard let self, self.generation == id, self.listening else { return }
+      self.readyGeneration = id
+      self.retriedCapture = false
+      self.session.trace("first audio buffer", "generation=\(id)")
+    }
     pipeline.failed = { [weak self] in
       self?.fail("Local speech stopped. Check the Parakeet and Silero models.")
     }
@@ -1661,13 +1703,15 @@ final class Voice: NSObject, ObservableObject {
       fail("Echo cancellation unavailable. Check the audio device.")
       return
     }
+    // Keep the voice processor's output bus connected even during silent capture.
+    _ = engine.mainMixerNode
     let format = node.outputFormat(forBus: 0)
     guard format.channelCount > 0, format.sampleRate > 0 else {
       fail("No microphone available.")
       return
     }
     let token = generation
-    node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak pipeline] buffer, _ in
+    node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak pipeline] buffer, _ in
       if let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 {
         var peak: Float = 0
         for i in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
@@ -1682,71 +1726,172 @@ final class Voice: NSObject, ObservableObject {
       fail("Could not start microphone.")
       return
     }
-    audioObserver = NotificationCenter.default.addObserver(
-      forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-    ) { [weak self] _ in
-      guard let self, self.generation == token, self.listening, self.conversation else { return }
-      self.session.mark("audio route changed")
-      guard self.reviewed == nil, self.pending == nil, !self.interruptOnly,
-        !self.thinking, !self.speaking, let callback = self.reply
-      else {
-        self.mute()
-        self.notice = "Audio changed. Tap to resume and review again."
+    session.mark("capture started")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      guard let self, self.generation == token, self.listening, self.readyGeneration != token else {
         return
       }
+      self.session.mark("no audio buffers")
+      guard !self.retriedCapture, !self.speaking, !self.thinking, self.reviewed == nil,
+        !self.interruptOnly, let callback = self.reply else {
+        self.fail("No microphone audio. Check the input device and try again.")
+        return
+      }
+      self.retriedCapture = true
       self.cancelReply()
       self.reply = callback
       self.openMicrophone()
     }
+    audioObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+    ) { [weak self] _ in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.generation == token, self.listening, self.conversation else { return }
+        self.session.mark("audio route changed")
+        guard self.reviewed == nil, self.pending == nil, !self.interruptOnly,
+          !self.thinking, !self.speaking else {
+          self.mute()
+          self.notice = "Audio changed. Tap to resume and review again."
+          return
+        }
+        self.recoverCapture(token)
+      }
+    }
   }
+
+  private func recoverCapture(_ token: Int, attempt: Int = 0) {
+    guard !engine.isRunning, recovery == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.generation == token, self.conversation, self.listening else { return }
+      self.recovery = nil
+      guard !self.engine.isRunning else { return }
+      guard self.reviewed == nil, !self.interruptOnly, !self.speaking, !self.thinking else {
+        self.mute()
+        return
+      }
+      if (try? self.engine.start()) != nil && self.engine.isRunning {
+        self.session.mark("capture recovered")
+      } else if attempt < 2 {
+        self.recoverCapture(token, attempt: attempt + 1)
+      } else {
+        self.fail("Microphone interrupted. Check the input and try again.")
+      }
+    }
+    recovery = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+  }
+
   private func receiveSpeech(_ event: SpeechPipeline.Event) {
     if event.kind == "ready" {
       session.stt = event.text
       session.mark("recognizer ready")
       return
     }
-    guard event.id == generation, conversation, listening else { return }
-    if event.kind == "onset" {
-      if promptUtterance != nil { speaker.stop() }
-      session.onset(event.detection)
-      if thinking && !UserDefaults.standard.bool(forKey: "voiceWake") {
-        conversationEngine.cancel()
-        thinking = false
-      }
-      speechStarted = true
-      if promptUtterance != nil {
-        interrupted = true
-        promptUtterance = nil
-      }
-      resetTimeout()
+    guard event.id == generation, conversation, listening, reply != nil || interruptOnly else {
+      session.trace("stale speech event")
       return
     }
-    if event.kind == "final" { session.final(event.silence ?? 0, event.decode ?? 0) }
-    if Self.stopCommand(event.text)
-      && (event.kind == "final"
-        || ["orcastop", "orcamute", "cancelthattask"].contains(Conductor.key(event.text)))
-    {
-      interrupt(event.text)
+    if event.kind == "noise" {
+      session.trace("noise rejected", "voiced_ms=\(event.detection ?? 0)")
+      return
+    }
+    if event.kind == "onset" {
+      guard speechTurn.begin(event.segment) else {
+        session.trace("duplicate onset")
+        return
+      }
+      session.onset(event.detection)
+      session.trace("onset", "segment=\(event.segment) detection_ms=\(event.detection ?? 0)")
+      speechStarted = true
+      if !interruptOnly { resetTimeout() }
+      return
+    }
+    guard speechTurn.accepts(event) else {
+      session.trace("duplicate or stale event")
+      return
+    }
+    session.trace(
+      event.kind,
+      "segment=\(event.segment) chars=\(event.text.count) voiced_ms=\(event.detection ?? 0)"
+        + " silence_ms=\(event.silence ?? 0) decode_ms=\(event.decode ?? 0)"
+        + " confidence=\(event.confidence ?? -1)")
+    if event.kind == "speech" {
+      if promptUtterance != nil {
+        interrupted = true
+        playbackPaused = speaker.pauseForSpeech()
+        if !playbackPaused {
+          promptUtterance = nil
+          speaker.stop()
+        }
+        session.mark("playback interrupted")
+      }
       return
     }
     if event.kind == "partial" {
       if partial.isEmpty { session.mark("first partial") }
-      resetTimeout()
-      if !interruptOnly { partial = event.text }
+      if !interruptOnly {
+        resetTimeout()
+        partial = event.text
+      }
       return
     }
-    guard event.kind == "final" else { return }
+    guard event.kind == "final" || event.kind == "rejected" else { return }
     speechStarted = false
     partial = ""
-    guard !interruptOnly, let callback = reply else { return }
+    func ignore(_ reason: String) {
+      session.mark(reason)
+      if playbackPaused, promptUtterance != nil {
+        if speaker.resumeAfterNoise() {
+          session.mark("playback resumed")
+        } else {
+          promptUtterance = nil
+          speaker.stop()
+          session.mark("playback resume failed")
+        }
+      }
+      playbackPaused = false
+      let resume = deferredResult
+      deferredResult = nil
+      if !interruptOnly { resetTimeout() }
+      resume?()
+    }
+    if event.kind == "rejected" {
+      ignore("rejected " + (event.reason ?? "unknown"))
+      return
+    }
+    session.final(event.silence ?? 0, event.decode ?? 0)
     var words = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if speechTurn.echo(words) {
+      ignore("playback echo rejected")
+      return
+    }
+    if Self.stopCommand(words) {
+      session.mark("stop command")
+      interrupt(words)
+      return
+    }
     if UserDefaults.standard.bool(forKey: "voiceWake") {
       guard let prefix = words.range(of: #"(?i)^orca\b[\s,.:!?-]*"#, options: .regularExpression)
       else {
-        resetTimeout()
+        ignore("wake word missing")
         return
       }
       words.removeSubrange(prefix)
+    }
+    if interruptOnly {
+      ignore("execution monitor")
+      return
+    }
+    guard let callback = reply else { return }
+    if words.isEmpty || (!collecting && SpeechTurn.incidental(words)) {
+      ignore("fragment or acknowledgment")
+      return
+    }
+    if promptUtterance != nil {
+      interrupted = true
+      promptUtterance = nil
+      speaker.stop()
+      playbackPaused = false
     }
     if interrupted && reviewed != nil {
       reviewedFolder = nil
@@ -1766,15 +1911,8 @@ final class Voice: NSObject, ObservableObject {
         return
       }
     }
-    guard !words.isEmpty else {
-      if !capturing && !thinking && !interruptOnly, let desk = activeDesk, reviewed == nil {
-        nextTurn("", desk)
-        return
-      }
-      resetTimeout()
-      return
-    }
-    cancelReply()
+    session.mark("turn accepted")
+    cancelReply(keepCapture: reviewed == nil)
     callback(words)
   }
   private func begin() {

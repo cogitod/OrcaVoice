@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import OSLog
 
 enum SpokenControl {
   static func delegation(_ words: String) -> Bool {
@@ -11,7 +12,7 @@ enum SpokenControl {
   static func listen(_ words: String) -> String? {
     let clean = words.replacingOccurrences(of: "’", with: "'")
     let pattern =
-      #"(?i)(?:^|[.!?,;]\s*|\s+(?:and|so)\s+)(?:orca[ ,]+)?(?:please\s+)?(?:just listen|take notes|don'?t respond yet|do not respond yet|let me finish|hold your response)(?: for now)?(?=$|[.!?,;]|\s+(?:and|while|until|please)\b)"#
+      #"(?i)(?:^|[.!?,;]\s*|\s+(?:and|so)\s+)(?:(?:hey orca|so|orca)[ ,]+)?(?:please\s+)?(?:just listen|take notes|don'?t respond yet|do not respond yet|let me finish|hold your response)(?: for now)?(?=$|[.!?,;]|\s+(?:and|while|until|please)\b)"#
     guard let match = clean.range(of: pattern, options: .regularExpression) else { return nil }
     let before = String(clean[..<match.lowerBound])
     if before.range(
@@ -23,7 +24,7 @@ enum SpokenControl {
     }
     if before.filter({ "\"“”".contains($0) }).count % 2 == 1 { return nil }
     let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-    let after = String(clean[match.upperBound...]).trimmingCharacters(in: trim)
+    let after = String(clean[match.upperBound...].drop { $0.isWhitespace || ".,;!?".contains($0) })
     return [before.trimmingCharacters(in: trim), after].filter { !$0.isEmpty }.joined(
       separator: "\n")
   }
@@ -112,7 +113,14 @@ final class VoiceSession: ObservableObject {
     metrics["STT finalization"] = decode
     mark("transcript")
   }
+  private let log = Logger(subsystem: "cv.cogito.orca.voice", category: "turn")
+  func trace(_ stage: String, _ detail: String = "") {
+    guard UserDefaults.standard.object(forKey: "voiceArchive") as? Bool != false else { return }
+    let ms = Int((clock - start) * 1000)
+    log.notice("session=\(self.session.uuidString, privacy: .public) ms=\(ms) turn=\(self.turns) event=\(stage, privacy: .public) \(detail, privacy: .public)")
+  }
   func mark(_ stage: String) {
+    trace(stage)
     let ms = Int((clock - start) * 1000)
     if let endOfSpeech {
       let delta = Int((clock - endOfSpeech) * 1000)

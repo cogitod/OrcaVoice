@@ -4,7 +4,9 @@ import Foundation
 // Decode off the audio thread. A generation never crosses a turn or an approval boundary.
 final class SpeechPipeline {
   struct Event: Decodable {
-    let id: Int
+    let id, segment: Int
+    let reason: String?
+    let confidence: Double?
     let kind, text: String
     let silence, decode, detection: Int?
   }
@@ -17,6 +19,8 @@ final class SpeechPipeline {
   private let slots = DispatchSemaphore(value: 128)
   var receive: ((Event) -> Void)?
   var failed: (() -> Void)?
+  var firstBuffer: ((Int) -> Void)?
+  private var lastInputID: Int?
   private var stopped = false
   init?(resources: URL? = Bundle.main.resourceURL) {
     guard let resources else { return nil }
@@ -73,6 +77,10 @@ final class SpeechPipeline {
     writer.async { [weak self] in
       guard let self else { return }
       defer { self.slots.signal() }
+      if self.lastInputID != id {
+        self.lastInputID = id
+        DispatchQueue.main.async { [weak self] in self?.firstBuffer?(id) }
+      }
       guard
         var line = try? JSONSerialization.data(withJSONObject: [
           "id": id, "rate": rate, "onset": [2, 3, 5].contains(self.onset) ? self.onset : 3,
@@ -81,14 +89,70 @@ final class SpeechPipeline {
         ])
       else { return }
       line.append(10)
-      try? self.input.fileHandleForWriting.write(contentsOf: line)
+      do {
+        try self.input.fileHandleForWriting.write(contentsOf: line)
+      } catch {
+        DispatchQueue.main.async { [weak self] in self?.failed?() }
+      }
     }
   }
   func stop() {
     stopped = true
     receive = nil
     failed = nil
+    firstBuffer = nil
     if process.isRunning { process.terminate() }
   }
   deinit { stop() }
+}
+
+struct SpeechTurn {
+  private var latest = 0
+  private(set) var active = false
+  private var playback = ""
+  private var expires = 0.0
+  private var reference = ""
+
+  mutating func playing(_ text: String) {
+    playback = Self.tokens(text)
+    expires = .infinity
+  }
+
+  mutating func stopped() {
+    expires = ProcessInfo.processInfo.systemUptime + 0.65
+  }
+
+  mutating func begin(_ segment: Int) -> Bool {
+    guard segment > latest else { return false }
+    latest = segment
+    active = true
+    reference = ProcessInfo.processInfo.systemUptime < expires ? playback : ""
+    return true
+  }
+
+  mutating func accepts(_ event: SpeechPipeline.Event) -> Bool {
+    guard active, event.segment == latest else { return false }
+    if event.kind == "final" || event.kind == "rejected" { active = false }
+    return true
+  }
+
+  private static func tokens(_ text: String) -> String {
+    text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+  }
+
+  func echo(_ text: String) -> Bool {
+    let heard = Self.tokens(text)
+    guard !reference.isEmpty, !heard.isEmpty else { return false }
+    if (" " + reference + " ").contains(" " + heard + " ") { return true }
+    let source = reference.split(separator: " ")
+    let words = heard.split(separator: " ")
+    guard words.count >= 5, source.count >= words.count else { return false }
+    return (0...(source.count - words.count)).contains { start in
+      zip(source.dropFirst(start), words).filter { $0 != $1 }.count <= 1
+    }
+  }
+
+  static func incidental(_ words: String) -> Bool {
+    ["", "thats", "im", "uh", "um", "hmm", "mmhmm", "okay", "ok"].contains(Conductor.key(words))
+  }
 }
