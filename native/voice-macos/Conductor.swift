@@ -205,50 +205,37 @@ struct Conductor {
 
 extension Attention {
   func deliver(
-    _ route: Conductor.Route, brief: String, desk: Desk,
+    _ route: Conductor.Route, brief: String, desk: Desk, breathe: Breathe, scope: String,
+    session: UUID, authorized: @escaping () -> Bool,
     completion: @escaping ([AgentFeed.Agent], String) -> Void
   ) {
     let source = desk.book.draft
     let folder = desk.book.buffer
+    let file = desk.deliveryFile
     guard !sending, !brief.isEmpty, !source.isEmpty else {
       completion([], "Nothing sent. Try again when ready.")
       return
     }
     sending = true
-    DispatchQueue.global(qos: .userInitiated).async {
-      let reviews = route.chats.map {
-        DispatchReview(target: $0, prompt: brief, folder: folder, source: source)
-      }
-      var accepted = [AgentFeed.Agent]()
-      var issue = ""
-      for review in reviews {
-        guard let feed = AgentFeed.read(),
-          let current = try? Conductor.read(feed.result.agents).resolve(route.names),
-          route.matches(current), reviews.allSatisfy({ $0.arguments(feed) != nil }),
-          let args = review.arguments(feed)
-        else {
-          issue = "The destination changed or became unavailable. I stopped."
-          break
-        }
-        guard let data = AgentFeed.call(args), review.accepted(data) else {
-          issue = "Delivery to \(review.target.name) is uncertain. Check Orca before retrying."
-          break
-        }
-        accepted.append(review.target)
-      }
-      let delivered = accepted
-      let message =
-        issue.isEmpty
-        ? "Sent to " + route.label + ". I'll listen for updates."
-        : "\(accepted.count) of \(reviews.count) accepted. " + issue
+    breathe.queue.async {
+      let result = Delivery.run(
+        route, brief: brief, folder: folder, source: source, file: file,
+        register: { key, recipient in
+          try breathe.register(scope: scope, key: key, recipient: recipient, brief: brief)
+        }, session: session, authorized: authorized,
+        refresh: {
+          guard let feed = AgentFeed.read() else { return nil }
+          return (feed, Conductor.read(feed.result.agents))
+        }, send: AgentFeed.call)
       DispatchQueue.main.async {
         self.sending = false
-        self.delivery = message
-        if delivered.count == reviews.count && desk.book.drafts[folder] == source {
+        self.delivery = result.message
+        if result.complete && desk.book.drafts[folder] == source {
           desk.book.drafts[folder] = ""
           desk.book.notes?[folder] = nil
+          if desk.warning.isEmpty { try? Delivery.clear(folder, file: file) }
         }
-        completion(delivered, message)
+        completion(result.accepted, result.message)
       }
     }
   }
@@ -278,23 +265,135 @@ struct WorkspaceRequest: Equatable {
   }
   var description: String {
     launch
-      ? "Start Codex in \(name) with that workspace's permissions? \(task)"
+      ? "Start Codex in \(name) with that workspace's permissions and track in Breathe? \(task)"
       : "Open \(name) in Orca?"
   }
-  func perform() -> String {
-    guard Self.lookup(name, launch: launch, task: task) == self else {
+  static func tracking(_ id: String, _ session: UUID) -> String {
+    "\nTrack this task in BreatheMCP work " + id + " for voice session " + session.uuidString
+      + ". Claim before working. Report blockers and verified results there. No production approval."
+  }
+  func perform(breathe: Breathe, scope: String, session: UUID, authorized: () -> Bool) -> String {
+    guard authorized(), Self.lookup(name, launch: launch, task: task) == self else {
       return "The workspace changed. Nothing started."
     }
     var args =
       launch
       ? ["agent", "launch", "--agent", "codex", "--surface", "chat"] : ["worktree", "activate"]
     args += ["--worktree", "identity:" + identity]
-    if launch && !task.isEmpty { args += ["--prompt", task] }
-    guard let data = AgentFeed.call(args),
+    if launch {
+      guard !task.isEmpty,
+        let id = try? breathe.register(
+          scope: scope, key: UUID().uuidString, recipient: name, brief: task)
+      else {
+        return "I couldn't register this task with Breathe. Nothing launched."
+      }
+      args += ["--prompt", task + Self.tracking(id, session)]
+    }
+    guard authorized(), let data = AgentFeed.call(args),
       let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       result["ok"] as? Bool == true
     else { return "I couldn't confirm the result. Check Orca before retrying." }
     return launch
       ? "Orca accepted the Codex launch in \(name)." : "Orca accepted the request to open \(name)."
+  }
+}
+
+struct Delivery: Codable {
+  let folder, source, brief: String
+  let names, addresses: [String]
+  var batchID = UUID()
+  var receipts = [String: String]()
+  var uncertain: String?
+  struct Outcome {
+    var accepted = [AgentFeed.Agent]()
+    var message = ""
+    var complete = false
+  }
+  static func load(_ file: URL) throws -> [String: Self] {
+    guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+    return try JSONDecoder().decode([String: Self].self, from: Data(contentsOf: file))
+  }
+  static func clear(_ folder: String, file: URL) throws {
+    var records = try load(file)
+    guard records.removeValue(forKey: folder) != nil else { return }
+    try JSONEncoder().encode(records).write(to: file, options: .atomic)
+  }
+  func remaining(_ route: Conductor.Route) throws -> Conductor.Route {
+    guard addresses == route.chats.compactMap(\.orcaSessionId), names == route.names else {
+      throw Conductor.Problem("Recipients changed. Check Orca before starting over.")
+    }
+    guard uncertain == nil else {
+      throw Conductor.Problem("A receipt is missing. Check Orca before starting over.")
+    }
+    let chats = route.chats.filter { receipts[$0.orcaSessionId ?? ""] == nil }
+    guard !chats.isEmpty else { throw Conductor.Problem("Already delivered. Start a new topic.") }
+    return .init(names: names, chats: chats, label: chats.map(\.name).joined(separator: ", "))
+  }
+  static func run(
+    _ route: Conductor.Route, brief: String, folder: String, source: String, file: URL,
+    register: (String, String) throws -> String, session: UUID, authorized: () -> Bool = { true },
+    refresh: () -> (AgentFeed, Conductor)?, send: ([String]) -> Data?
+  ) -> Outcome {
+    var result = Outcome()
+    do {
+      var records = try load(file)
+      var batch =
+        records[folder]
+        ?? Self(
+          folder: folder, source: source, brief: brief, names: route.names,
+          addresses: route.chats.compactMap(\.orcaSessionId))
+      guard batch.source == source, batch.brief == brief, batch.names == route.names,
+        batch.uncertain == nil,
+        batch.addresses.filter({ batch.receipts[$0] == nil })
+          == route.chats.compactMap(\.orcaSessionId)
+      else {
+        throw Conductor.Problem("Previous delivery on file. Check Orca before starting over.")
+      }
+      func persist() throws {
+        records[folder] = batch
+        try JSONEncoder().encode(records).write(to: file, options: .atomic)
+      }
+      try persist()
+      let initial = batch
+      for chat in route.chats {
+        guard authorized() else { throw Conductor.Problem("Delivery stopped.") }
+        let review = DispatchReview(target: chat, prompt: brief, folder: folder, source: source)
+        guard let (feed, directory) = refresh(),
+          let current = try? directory.resolve(route.names),
+          current.chats.compactMap(\.orcaSessionId) == batch.addresses,
+          current.matches(route) || (try? initial.remaining(current))?.matches(route) == true,
+          let match = current.chats.first(where: { $0.orcaSessionId == chat.orcaSessionId }),
+          match.id == chat.id, let address = chat.orcaSessionId, var args = review.arguments(feed)
+        else {
+          throw Conductor.Problem(
+            "Destination unavailable or changed. Say retry delivery to review remaining chats.")
+        }
+        let workID: String
+        do { workID = try register(batch.batchID.uuidString + "-" + address, chat.name) } catch {
+          throw Conductor.Problem(
+            "Breathe could not verify the task. No further sends. Say retry delivery.")
+        }
+        args[args.count - 1] += WorkspaceRequest.tracking(workID, session)
+        guard authorized() else { throw Conductor.Problem("Delivery stopped.") }
+        batch.uncertain = address
+        try persist()
+        guard let data = send(args), let id = review.receiptID(data) else {
+          throw Conductor.Problem(
+            "Delivery to " + chat.name + " uncertain. Check Orca before starting over.")
+        }
+        batch.receipts[address] = id
+        batch.uncertain = nil
+        try persist()
+        result.accepted.append(chat)
+      }
+      result.complete = true
+      result.message = "Accepted by " + route.label + ". I'll listen for results."
+    } catch {
+      result.message =
+        (result.accepted.isEmpty
+          ? "" : "Accepted by " + result.accepted.map(\.name).joined(separator: ", ") + ". ")
+        + error.localizedDescription
+    }
+    return result
   }
 }

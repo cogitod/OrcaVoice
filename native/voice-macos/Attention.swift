@@ -151,14 +151,16 @@ struct DispatchReview: Identifiable {
     else { return nil }
     return ["agent", "send", "--id", "orca_session_id:" + address, "--text", prompt]
   }
-  func accepted(_ data: Data) -> Bool {
+  func accepted(_ data: Data) -> Bool { receiptID(data) != nil }
+  func receiptID(_ data: Data) -> String? {
     guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       body["ok"] as? Bool == true,
       let result = body["result"] as? [String: Any], result["status"] as? String == "accepted",
       let receipt = result["receipt"] as? [String: Any], let address = target.orcaSessionId,
-      receipt["orcaSessionId"] as? String == address, receipt["requestId"] is String
-    else { return false }
-    return true
+      receipt["orcaSessionId"] as? String == address, let id = receipt["requestId"] as? String,
+      !id.isEmpty
+    else { return nil }
+    return id
   }
 }
 
@@ -238,6 +240,7 @@ final class Attention: ObservableObject {
   }
   func update() {
     guard let desk, let voice else { return }
+    if tick % 30 == 0 { voice.checkWork(desk) }
     if tick % (voice.conversation ? 5 : 15) == 0 && !polling {
       polling = true
       DispatchQueue.global(qos: .utility).async {

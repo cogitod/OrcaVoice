@@ -1,0 +1,178 @@
+import Foundation
+
+final class Breathe {
+  typealias Object = [String: Any]
+  typealias Call = (String, Object) throws -> Object
+  enum Failure: Error { case offline, invalid }
+  struct State: Codable {
+    var session = UUID()
+    var summary = ""
+    var recipients = [String]()
+    var stage = "listening"
+  }
+  let queue = DispatchQueue(label: "orca.voice.breathe", qos: .utility)
+  private let call: Call
+  init(call: Call? = nil) { self.call = call ?? Transport().call }
+
+  static func scope(_ mode: ConversationMode) -> String {
+    mode == .local ? "OrcaVoice-talk-local" : "OrcaVoice-talk-hosted"
+  }
+
+  func resume(_ scope: String) throws -> (State, Int) {
+    let data = try call("context_resume", ["scope": scope, "brief": true, "limit": 5])
+    guard data["scope"] as? String == scope, let tasks = data["open_work"] as? [Object] else {
+      throw Failure.invalid
+    }
+    if data["handoff"] is NSNull { return (State(), tasks.count) }
+    guard let handoff = data["handoff"] as? Object,
+      handoff["title"] as? String == "Orca Voice session",
+      var content = handoff["content"] as? String
+    else { throw Failure.invalid }
+    if let size = handoff["truncated_from_chars"] as? Int {
+      guard let id = handoff["id"] as? String, size <= 12000 else { throw Failure.invalid }
+      content = ""
+      while content.unicodeScalars.count < size {
+        let page = try call(
+          "handoff_get",
+          ["scope": scope, "handoff_id": id, "content_offset": content.unicodeScalars.count])
+        guard page["scope"] as? String == scope, let item = page["handoff"] as? Object,
+          item["current_id"] as? String == id,
+          let part = item["content"] as? String, !part.isEmpty
+        else { throw Failure.invalid }
+        content += part
+      }
+      guard content.unicodeScalars.count == size else { throw Failure.invalid }
+    }
+    return (try JSONDecoder().decode(State.self, from: Data(content.utf8)), tasks.count)
+  }
+
+  func save(_ state: State, scope: String) throws {
+    var copy = state
+    if copy.recipients.count > 10 || copy.recipients.contains(where: { $0.utf8.count > 60 }) {
+      copy.recipients = []
+    }
+    let content = String(decoding: try JSONEncoder().encode(copy), as: UTF8.self)
+    guard content.unicodeScalars.count <= 12000 else { throw Failure.invalid }
+    let result = try call(
+      "memory_capture",
+      [
+        "scope": scope, "kind": "handoff", "title": "Orca Voice session", "content": content,
+        "source": "orca-voice",
+      ])
+    guard result["id"] is String else { throw Failure.invalid }
+  }
+
+  func tasks(_ scope: String) throws -> [Object] {
+    let data = try call(
+      "work_search", ["scope": scope, "query": "", "order": "updated_desc", "limit": 10])
+    guard let tasks = data["work"] as? [Object],
+      tasks.allSatisfy({ $0["scope"] as? String == scope })
+    else { throw Failure.invalid }
+    return tasks
+  }
+
+  func register(scope: String, key: String, recipient: String, brief: String) throws -> String {
+    let found = try call(
+      "work_search", ["scope": scope, "query": key, "query_mode": "literal", "limit": 2])
+    guard let rows = found["work"] as? [Object], rows.count <= 1 else { throw Failure.invalid }
+    let title = VoiceBrief.compact(recipient + " · " + brief, 115)
+    let description = brief + "\nOrca Voice reference " + key
+    let work: Object
+    if let row = rows.first {
+      work = row
+    } else {
+      let created = try call(
+        "work_create", ["scope": scope, "title": title, "description": description])
+      guard let row = created["work"] as? Object else { throw Failure.invalid }
+      work = row
+    }
+    guard work["scope"] as? String == scope, work["description"] as? String == description,
+      work["status"] as? String == "planned", let id = work["id"] as? String,
+      UUID(uuidString: id) != nil
+    else { throw Failure.invalid }
+    return id
+  }
+
+  private final class Transport {
+    private var sessionID: String?
+    private var sequence = 0
+    private let client: URLSession = {
+      let config = URLSessionConfiguration.ephemeral
+      config.connectionProxyDictionary = [:]
+      config.timeoutIntervalForResource = 6
+      return URLSession(configuration: config, delegate: LoopbackOnly(), delegateQueue: nil)
+    }()
+    deinit { client.invalidateAndCancel() }
+    private final class Response: @unchecked Sendable {
+      var data: Data?
+      var http: HTTPURLResponse?
+    }
+    func post(_ method: String, _ params: Object) throws -> Object {
+      var request = URLRequest(url: URL(string: "http://127.0.0.1:34567/mcp")!)
+      request.httpMethod = "POST"
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+      request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+      let notification = method == "notifications/initialized"
+      var body: Object = ["jsonrpc": "2.0", "method": method, "params": params]
+      sequence += 1
+      if !notification { body["id"] = sequence }
+      request.httpBody = try JSONSerialization.data(withJSONObject: body)
+      let result = Response()
+      let gate = DispatchSemaphore(value: 0)
+      let task = client.dataTask(with: request) { data, response, _ in
+        result.data = data
+        result.http = response as? HTTPURLResponse
+        gate.signal()
+      }
+      task.resume()
+      guard gate.wait(timeout: .now() + 7) == .success, let http = result.http,
+        (200..<300).contains(http.statusCode)
+      else {
+        task.cancel()
+        throw Failure.offline
+      }
+      if notification { return [:] }
+      guard let data = result.data else { throw Failure.invalid }
+      let text = String(decoding: data, as: UTF8.self)
+      for line in text.split(separator: "\n").filter({ $0.hasPrefix("data:") }).map({
+        String($0.dropFirst(5))
+      }) + [text] {
+        guard let rpc = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object,
+          rpc["id"] as? Int == sequence, let output = rpc["result"] as? Object
+        else { continue }
+        if method == "initialize" {
+          guard (output["serverInfo"] as? Object)?["name"] as? String == "breathe-mcp",
+            let id = http.value(forHTTPHeaderField: "Mcp-Session-Id")
+          else { throw Failure.invalid }
+          sessionID = id
+        }
+        return output
+      }
+      throw Failure.invalid
+    }
+    func call(_ name: String, _ args: Object) throws -> Object {
+      do {
+        if sessionID == nil {
+          _ = try post(
+            "initialize",
+            [
+              "protocolVersion": "2025-06-18", "capabilities": Object(),
+              "clientInfo": ["name": "orca-voice", "version": "8"],
+            ])
+          _ = try post("notifications/initialized", [:])
+        }
+        let result = try post("tools/call", ["name": name, "arguments": args])
+        guard result["isError"] as? Bool != true else { throw Failure.invalid }
+        if let obj = result["structuredContent"] as? Object { return obj }
+        guard let text = (result["content"] as? [Object])?.first?["text"] as? String,
+          let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
+        else { throw Failure.invalid }
+        return obj
+      } catch {
+        sessionID = nil
+        throw error
+      }
+    }
+  }
+}

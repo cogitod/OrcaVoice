@@ -113,6 +113,7 @@ final class Desk: ObservableObject {
   @Published var book = Journal() { didSet { save() } }
   @Published var warning = ""
   var finished: ((Job) -> Void)?
+  var deliveryFile: URL { file.appendingPathExtension("delivery") }
   private let file: URL
   private let binary: URL
   private var process: Process?

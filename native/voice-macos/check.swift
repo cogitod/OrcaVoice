@@ -290,6 +290,145 @@ import Foundation
     precondition(chatDesk.book.draft == "Keep this thought")
     print(
       "PASS: group membership, ambiguous session, paused bot, spoken status and stale confirmation")
+    let sample =
+      "Hold production, tell OneTake to preserve design, have PartWise run tests, report back."
+    attention.directory = Conductor(
+      bots: [.init(id: "front", name: "AetherCloud", home: session, paused: false)], groups: [],
+      sessions: [chat])
+    voice.conversationEngine.handler = { _, callback in
+      callback(
+        .init(
+          reply: "", summary: sample, intent: sample, clarification: "", action: "propose",
+          recipients: ["bot:OneTake", "bot:PartWise"]))
+    }
+    voice.startConversation(chatDesk)
+    respond?("new topic")
+    respond?(sample)
+    precondition(voice.route?.label == "AetherCloud" && prompts.last!.contains(sample))
+    respond?("cancel")
+    precondition(!voice.conversation && !attention.sending)
+    precondition(
+      Voice.playbackStop("Reading the draft. Orca stop!") && !Voice.playbackStop("yes send it"))
+    let scope = Breathe.scope(.local)
+    var checkpoint: Breathe.Object = [:]
+    var tasks = [Breathe.Object]()
+    let client = Breathe { operation, args in
+      guard args["scope"] as? String == scope else { throw Breathe.Failure.invalid }
+      switch operation {
+      case "memory_capture":
+        checkpoint = args
+        return ["id": "fixture"]
+      case "handoff_get":
+        let content = checkpoint["content"] as! String
+        return [
+          "scope": scope,
+          "handoff": [
+            "current_id": "fixture",
+            "content": String(content.dropFirst(args["content_offset"] as! Int).prefix(1500)),
+          ],
+        ]
+      case "context_resume":
+        var preview = checkpoint
+        let content = preview["content"] as! String
+        preview["truncated_from_chars"] = content.count
+        preview["content"] = String(content.prefix(1500))
+        preview["id"] = "fixture"
+        return ["scope": scope, "handoff": preview, "open_work": tasks]
+      case "work_search":
+        let q = args["query"] as! String
+        return ["work": tasks.filter { q.isEmpty || ($0["description"] as! String).contains(q) }]
+      case "work_create":
+        var row = args
+        row["id"] = UUID().uuidString
+        row["status"] = "planned"
+        tasks.append(row)
+        return ["work": row]
+      default: throw Breathe.Failure.invalid
+      }
+    }
+    let state = Breathe.State(summary: String(repeating: sample, count: 40))
+    try client.save(state, scope: scope)
+    let resumed = try client.resume(scope)
+    precondition(
+      resumed.0.session == state.session && resumed.0.summary == state.summary
+        && (try? client.resume(Breathe.scope(.hosted))) == nil)
+    var sent = [String]()
+    let ledger = root.appendingPathComponent("delivery")
+    let all = AgentFeed(ok: true, result: .init(agents: [chat, other], truncated: false))
+    func deliverFixture(_ route: Conductor.Route, offline: Bool = false, uncertain: Bool = false)
+      -> Delivery.Outcome
+    {
+      Delivery.run(
+        route, brief: "Report", folder: scope, source: "Report", file: ledger,
+        register: { key, name in
+          if offline { throw Breathe.Failure.offline }
+          return try client.register(scope: scope, key: key, recipient: name, brief: "Report")
+        }, session: state.session,
+        refresh: {
+          if sent.count == 1 && route.chats.count == 2 { return nil }
+          return (all, roster)
+        },
+        send: { args in
+          let address = String(args[3].dropFirst("orca_session_id:".count))
+          sent.append(address)
+          if uncertain { return nil }
+          return Data(receipt.replacingOccurrences(of: session, with: address).utf8)
+        })
+    }
+    precondition(!deliverFixture(group, offline: true).complete && sent.isEmpty)
+    precondition(deliverFixture(group).accepted.count == 1)
+    let retry = try Delivery.load(ledger)[scope]!.remaining(group)
+    precondition(retry.chats.count == 1 && deliverFixture(retry).complete)
+    precondition(
+      !deliverFixture(group).complete && sent == [session, other.orcaSessionId!] && tasks.count == 2
+    )
+    try Delivery.clear(scope, file: ledger)
+    precondition(
+      !deliverFixture(group, uncertain: true).complete && !deliverFixture(group).complete
+        && sent.count == 3)
+    print(
+      "PASS: AetherCloud routing, playback command isolation, Breathe scope, resume, offline, partial retry and uncertain receipt"
+    )
+    let resumedVoice = Voice(breathe: client) { line, reply in
+      prompts.append(line)
+      respond = reply
+    }
+    resumedVoice.mode = .local
+    resumedVoice.conducting = true
+    resumedVoice.attention = attention
+    func waitForReply(_ issue: () -> Void) {
+      respond = nil
+      issue()
+      let deadline = Date().addingTimeInterval(2)
+      while respond == nil && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+      }
+      precondition(respond != nil)
+    }
+    waitForReply { resumedVoice.startConversation(chatDesk) }
+    respond?("recap")
+    precondition(prompts.last?.hasPrefix(sample) == true)
+    let askTasks = respond
+    waitForReply { askTasks?("list tasks") }
+    precondition(prompts.last?.contains("planned") == true && resumedVoice.reviewed == nil)
+    respond?("yes")
+    precondition(!attention.sending)
+    respond?("stop")
+    print("PASS: resumed spoken recap and Breathe task list cannot restore an approval")
+    if CommandLine.arguments.contains("--local") {
+      let engine = ConversationEngine()
+      var done = false
+      engine.run(
+        .local, ConversationRequest(purpose: .brainstorm, summary: "", recent: "Say hello.")
+      ) { result in
+        print(
+          result == nil ? "Local Qwen unavailable. No hosted fallback." : "Local Qwen answered.")
+        done = true
+      }
+      let deadline = Date().addingTimeInterval(50)
+      while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+      precondition(done)
+    }
     if CommandLine.arguments.contains("--routing") {
       let engine = ConversationEngine()
       var done = false

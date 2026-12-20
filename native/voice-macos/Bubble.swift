@@ -104,7 +104,7 @@ final class Panel: NSPanel {
 #endif
 final class App: NSObject, NSApplicationDelegate {
   let attention = Attention()
-  let voice = Voice()
+  let voice = Voice(breathe: Breathe())
   let desk = Desk(
     file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Orca Voice/tasks.json"),
