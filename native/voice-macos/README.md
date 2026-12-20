@@ -25,6 +25,18 @@ Use the header grip to drag the bar. Tab opens recent requests. Use the arrows a
 
 The orb follows your microphone level in green, shimmers during work and turns amber when input is needed. Silence separates thoughts. Adjacent repeated lines collapse. Later corrections take priority in the prompt and the model resolves meaning at send time.
 
+## Bots and decisions
+
+Open Bots for the live session list. Type or dictate a prompt, select a local chat and review the recipient and text before sending. The recipient uses its own permissions. This action passes the message to the local Orca CLI as an argument. Keep sensitive data out of prompts. Accepted means the chat received it. If delivery is uncertain, check the chat before retrying. Terminals and blocked sessions are view-only here.
+
+Review a local blocker to see the task, folder and current changes. Approve allows one workspace-write turn after confirmation. Reject stops the blocked request. Recent shows activity and changed files. The word count stays visible in the footer.
+
+## Hands-free conversation
+
+With an empty draft and a selected project, click the waveform in the header and confirm Start. The app speaks first, listens for your answer, sends each completed utterance to Codex read-only, reads back a short reply and listens again. Say “end voice” or click End voice to stop. Ending a conversation leaves an already running job alone. Stop task also requests cancellation.
+
+Use this in private. Other voices can trigger requests. A pause of about 1.5 seconds ends a turn. A 16-second response timeout or a blocker ends hands-free mode. Local edits always require a separate decision.
+
 ## Permissions and privacy
 
 Ask Codex uses a read-only sandbox. The options menu enables spoken replies and optional hands-free read-only submission. Pause between the request and “Orca send”. Use this only in private. Anyone audible can trigger it. The Edit button requires one confirmation per job. Use a dedicated isolated checkout. This grants workspace-write for the turn, including command execution. Instructions about external actions are prompts, not an approval firewall. Stop requests termination and does not roll back effects.

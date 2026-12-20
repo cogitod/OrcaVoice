@@ -2,6 +2,63 @@ import AVFoundation
 import Speech
 
 final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+  @Published private(set) var conversation = false
+  private var pending: UUID?
+  private var project = ""
+  func startConversation(_ desk: Desk) {
+    guard !busy, !conversation, !desk.book.folder.isEmpty, desk.book.draft.isEmpty else { return }
+    project = desk.book.folder
+    conversation = true
+    nextTurn("What are we working on?", desk)
+  }
+  func stopConversation() {
+    guard conversation else { return }
+    conversation = false
+    pending = nil
+    hush()
+  }
+  func continueConversation(_ job: Job, _ desk: Desk) -> Bool {
+    guard conversation, job.id == pending else { return false }
+    pending = nil
+    guard job.phase == .finished, desk.book.folder == project, desk.book.draft.isEmpty else {
+      stopConversation()
+      return false
+    }
+    let summary =
+      job.answer.count > 400
+      ? String(job.answer.prefix(360)) + "… Full answer in recent." : job.answer
+    nextTurn(summary, desk)
+    return true
+  }
+  typealias Dialogue = (String, @escaping (String) -> Void) -> Void
+  private let dialogue: Dialogue?
+  init(dialogue: Dialogue? = nil) {
+    self.dialogue = dialogue
+    super.init()
+  }
+  private func nextTurn(_ spoken: String, _ desk: Desk) {
+    let ask: Dialogue = dialogue ?? self.prompt
+    ask(spoken) { [weak self, weak desk] words in
+      guard let self, let desk, self.conversation else { return }
+      let command = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+      guard
+        !["", "stop", "cancel", "end voice", "stop listening", "end conversation"].contains(
+          command),
+        self.project == desk.book.folder, desk.book.draft.isEmpty
+      else {
+        self.stopConversation()
+        return
+      }
+      let last = desk.book.jobs.first?.id
+      desk.book.draft = words
+      desk.send(edit: false)
+      guard let job = desk.book.jobs.first, job.id != last, job.phase == .running else {
+        self.stopConversation()
+        return
+      }
+      self.pending = job.id
+    }
+  }
   @Published var listening = false
   @Published var partial = ""
   @Published var notice = ""
@@ -84,7 +141,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     speaker.speak(AVSpeechUtterance(string: String(text.prefix(350))))
   }
   private func fail(_ reason: String) {
-    if reply != nil { cancelReply() } else { end() }
+    if conversation { stopConversation() } else if reply != nil { cancelReply() } else { end() }
     notice = reason
   }
   @discardableResult func end() -> Bool {

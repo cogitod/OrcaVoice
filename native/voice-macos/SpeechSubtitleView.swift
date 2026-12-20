@@ -16,7 +16,11 @@ struct SpeechSubtitleView: View {
   @State var focused = false
   @State var selection = NSRange(location: 0, length: 0)
   @State var measured: CGFloat = 46
+  @State var review: DispatchReview?
+  @State var approving: Job?
+  @State var inspect = false
   @State var confirm = false
+  @State var startVoice = false
   @State var commands = false
   @State var fold: DispatchWorkItem?
   @State var monitor: Any?
@@ -39,7 +43,10 @@ struct SpeechSubtitleView: View {
     voice.listening ? .listening : waiting ? .blocked : current != nil ? .processing : .idle
   }
   var state: String {
-    voice.listening ? "LISTENING" : waiting ? "NEEDS INPUT" : current != nil ? "WORKING" : "READY"
+    voice.listening
+      ? "LISTENING"
+      : voice.conversation && current == nil
+        ? "SPEAKING" : waiting ? "NEEDS INPUT" : current != nil ? "WORKING" : "READY"
   }
   var tint: Color {
     voice.listening
@@ -48,7 +55,7 @@ struct SpeechSubtitleView: View {
         ? Theme.Colors.gold : current != nil ? Theme.Colors.cyan : Theme.Colors.textSecondary
   }
   var canSend: Bool {
-    !voice.listening && attention.answering == nil
+    !attention.sending && !voice.conversation && !voice.listening && attention.answering == nil
       && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
   var body: some View {
@@ -73,7 +80,11 @@ struct SpeechSubtitleView: View {
                       saveLater()
                     }), isFocused: $focused, selectedRange: $selection, height: editorHeight,
                   onUserIntent: {
-                    if voice.listening && attention.answering == nil { voice.end() }
+                    if voice.conversation {
+                      voice.stopConversation()
+                    } else if voice.listening && attention.answering == nil {
+                      voice.end()
+                    }
                   }, onMeasuredHeight: { measured = $0 }
                 )
                 .frame(height: editorHeight).accessibilityLabel("Transcript, editable")
@@ -141,12 +152,44 @@ struct SpeechSubtitleView: View {
         self.monitor = nil
       }
     }
-    .onChange(of: desk.book.folder) { _, _ in reset() }
+    .onChange(of: desk.book.folder) { _, _ in
+      voice.stopConversation()
+      reset()
+    }
     .onChange(of: voice.listening) { _, listening in
       if listening { expanded = true } else if !hovering { schedulePark() }
     }
     .onChange(of: attention.answering) { _, id in if id != nil { expanded = true } }
     .onChange(of: waiting) { _, new in if new { expanded = true } }
+    .alert(item: $review) { item in
+      Alert(
+        title: Text("Send to " + item.target.name + "?"),
+        message: Text(
+          "This chat uses its own permissions. Only this prompt is sent.\n\n" + item.prompt),
+        primaryButton: .default(Text("Send")) { attention.send(item) }, secondaryButton: .cancel())
+    }
+    .alert(item: $approving) { job in
+      Alert(
+        title: Text("Allow one workspace-write turn?"),
+        message: Text(job.folder + "\n\n" + job.request + "\n\n" + job.answer),
+        primaryButton: .default(Text("Approve once")) {
+          let ticket = Challenge(id: job.id)
+          if desk.resolve(job.id, reply: ticket.phrase, approval: ticket) { inspect = false }
+        }, secondaryButton: .cancel())
+    }
+    .alert("Start hands-free voice?", isPresented: $startVoice) {
+      Button("Cancel", role: .cancel) {}
+      Button("Start") {
+        recent = false
+        contextOpen = false
+        showReply = false
+        voice.startConversation(desk)
+      }
+    } message: {
+      Text(
+        "Each pause sends what you say and recent project context to Codex in read-only mode. Replies play aloud and the microphone reopens. Anyone nearby can speak. Say ‘end voice’ to stop."
+      )
+    }
     .alert("Allow local changes?", isPresented: $confirm) {
       Button("Cancel", role: .cancel) {}
       Button("Run once") { submit(true) }
@@ -156,6 +199,24 @@ struct SpeechSubtitleView: View {
       )
     }
   }
+  var targetMenu: some View {
+    let running = attention.sessions.filter { $0.state == "working" }.count
+    return Menu {
+      Text(
+        "Orca · " + String(running) + " running · " + String(attention.agents.count) + " waiting")
+      if attention.unavailable { Text("Session list incomplete") }
+      if !canSend { Text("Dictate or type a prompt to send") }
+      ForEach(attention.sessions) { agent in
+        Button {
+          review = DispatchReview(target: agent, prompt: desk.book.draft, folder: desk.book.folder)
+        } label: {
+          Text(agent.name + " · " + agent.state + (agent.kind == "terminal" ? " · terminal" : ""))
+        }.disabled(!canSend || !agent.canMessage)
+      }
+    } label: {
+      Label(running == 0 ? "Bots" : "Bots · " + String(running), systemImage: "square.grid.2x2")
+    }.menuStyle(.borderlessButton).fixedSize().help("Review agents or send this draft to a chat")
+  }
   var header: some View {
     HStack(spacing: 6) {
       ZStack(alignment: .leading) {
@@ -164,12 +225,29 @@ struct SpeechSubtitleView: View {
           .leading, 12
         ).allowsHitTesting(false)
       }.frame(maxWidth: .infinity)
-      if attention.answering != nil {
+      if !voice.conversation && !voice.listening && attention.answering == nil { targetMenu }
+      if voice.conversation {
+        if let current {
+          BarButton("Stop task", style: .stop) {
+            voice.stopConversation()
+            desk.stop(current.id)
+          }
+        }
+        BarButton("End voice", style: .stop) { voice.stopConversation() }
+      } else if attention.answering != nil {
         BarButton("Cancel", style: .stop) { attention.cancel() }
       } else if voice.listening {
         BarButton("Stop ↵", style: .stop) { voice.end() }
       } else {
         if let current { BarButton("Stop", style: .stop) { desk.stop(current.id) } }
+        if current == nil && !waiting && desk.book.draft.isEmpty && !desk.book.folder.isEmpty {
+          Button {
+            startVoice = true
+          } label: {
+            Image(systemName: "waveform").frame(width: 30, height: 26)
+          }.buttonStyle(.plain).help("Start hands-free voice").accessibilityLabel(
+            "Start hands-free voice")
+        }
         if desk.book.folder.isEmpty {
           BarButton("Project…") { choose() }
         } else {
@@ -224,9 +302,10 @@ struct SpeechSubtitleView: View {
       desk.book.folder.isEmpty
         ? "Choose project…"
         : "Project · " + URL(fileURLWithPath: desk.book.folder).lastPathComponent + "…"
-    ) { choose() }.disabled(voice.listening)
+    ) { choose() }.disabled(voice.listening || voice.conversation)
     Button(voice.listening ? "Stop recording" : "Continue dictating") { talk() }.disabled(
       attention.answering != nil)
+    if voice.conversation { Button("End voice") { voice.stopConversation() } }
     Button("Recent requests") {
       expanded = true
       toggleHistory()
@@ -239,6 +318,7 @@ struct SpeechSubtitleView: View {
     Toggle("Read replies aloud", isOn: $speak)
     Toggle("Allow “Orca send” for read-only requests", isOn: $commands).disabled(voice.listening)
     Button("Stop speaking") {
+      voice.stopConversation()
       attention.cancel()
       voice.hush()
     }
@@ -248,6 +328,16 @@ struct SpeechSubtitleView: View {
     Button("Quit Orca Voice") { NSApp.terminate(nil) }.disabled(current != nil)
   }
   @ViewBuilder var tray: some View {
+    if !attention.delivery.isEmpty {
+      HStack {
+        Text(attention.delivery).font(.caption)
+        Button {
+          attention.delivery = ""
+        } label: {
+          Image(systemName: "xmark")
+        }.buttonStyle(.plain).disabled(attention.sending)
+      }
+    }
     if let job = blocked, let decision = Decision(job.answer) {
       Text(URL(fileURLWithPath: job.folder).lastPathComponent + " · " + decision.detail)
         .foregroundStyle(Theme.Colors.gold).fixedSize(horizontal: false, vertical: true)
@@ -257,13 +347,31 @@ struct SpeechSubtitleView: View {
         }
       } else {
         HStack {
-          BarButton("Reply by voice", style: .primary) { attention.ask(job) }
-          BarButton("Decline") { attention.finish(job.id, nil) }
-        }.disabled(voice.listening)
+          BarButton(inspect ? "Close" : "Review") { inspect.toggle() }
+          if case .edit = decision { BarButton("Approve…", style: .primary) { approving = job } }
+          BarButton("Reject") {
+            attention.finish(job.id, nil)
+            inspect = false
+          }
+          Button {
+            attention.ask(job)
+          } label: {
+            Image(systemName: "mic")
+          }.accessibilityLabel("Reply by voice")
+        }.disabled(voice.listening || voice.conversation)
+        if inspect {
+          ScrollView {
+            Text(job.folder + "\n" + job.request + "\n" + job.answer).textSelection(.enabled)
+            Changes(folder: job.folder)
+          }.frame(maxHeight: 150)
+        }
       }
     }
     if let agent = attention.agents.first {
-      Text("Open in Orca · " + agent.label).foregroundStyle(Theme.Colors.gold)
+      DisclosureGroup("Review in Orca · " + agent.label) {
+        Text(agent.lastAssistantMessage ?? "Open the original Orca session to review this request.")
+          .lineLimit(4).textSelection(.enabled)
+      }.foregroundStyle(Theme.Colors.gold)
     }
     if !voice.notice.isEmpty { Text(voice.notice).foregroundStyle(Theme.Colors.gold) }
     if !desk.warning.isEmpty { Text(desk.warning).foregroundStyle(.red) }

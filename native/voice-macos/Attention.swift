@@ -84,7 +84,17 @@ struct AgentFeed: Decodable {
   }
   struct Agent: Decodable, Identifiable {
     let paneKey: String, state: String, repo: String?, title: String?, workspace: String
+    let orcaSessionId: String?, kind: String?, hostId: String?, lastAssistantMessage: String?
     var id: String { paneKey }
+    var canMessage: Bool {
+      kind == "chat" && hostId == "local" && orcaSessionId.flatMap(UUID.init(uuidString:)) != nil
+        && ["working", "done"].contains(state)
+    }
+    var name: String {
+      let title = title ?? workspace
+      return (repo == nil || repo == title ? title : label) + " · "
+        + String((orcaSessionId ?? id).prefix(6))
+    }
     var label: String {
       String((repo ?? workspace).prefix(36)) + " · " + String((title ?? workspace).prefix(64))
     }
@@ -92,6 +102,12 @@ struct AgentFeed: Decodable {
   let ok: Bool, result: Result
   var blocked: [Agent] { result.agents.filter { ["blocked", "waiting"].contains($0.state) } }
   static func read() -> AgentFeed? {
+    guard let data = call(["agent", "list"]),
+      let feed = try? JSONDecoder().decode(Self.self, from: data), feed.ok
+    else { return nil }
+    return feed
+  }
+  static func call(_ args: [String]) -> Data? {
     let p = Process()
     let pipe = Pipe()
     guard
@@ -100,7 +116,7 @@ struct AgentFeed: Decodable {
       })
     else { return nil }
     p.executableURL = URL(fileURLWithPath: cli)
-    p.arguments = ["agent", "list", "--environment", "local", "--json"]
+    p.arguments = args + ["--environment", "local", "--json"]
     p.environment = [
       "HOME": NSHomeDirectory(), "PATH": "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin",
     ]
@@ -111,14 +127,65 @@ struct AgentFeed: Decodable {
     DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if p.isRunning { p.terminate() } }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    guard p.terminationStatus == 0, let feed = try? JSONDecoder().decode(Self.self, from: data),
-      feed.ok
+    return p.terminationStatus == 0 ? data : nil
+  }
+}
+
+struct DispatchReview: Identifiable {
+  let id = UUID()
+  let target: AgentFeed.Agent
+  let prompt: String
+  let folder: String
+  func arguments(_ feed: AgentFeed) -> [String]? {
+    guard feed.ok, target.canMessage, let address = target.orcaSessionId, !prompt.isEmpty,
+      !prompt.hasPrefix("-"),
+      feed.result.agents.contains(where: {
+        $0.canMessage && $0.id == target.id && $0.orcaSessionId == address
+          && $0.workspace == target.workspace && $0.title == target.title
+      })
     else { return nil }
-    return feed
+    return ["agent", "send", "--id", "orca_session_id:" + address, "--text", prompt]
+  }
+  func accepted(_ data: Data) -> Bool {
+    guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      body["ok"] as? Bool == true,
+      let result = body["result"] as? [String: Any], result["status"] as? String == "accepted",
+      let receipt = result["receipt"] as? [String: Any], let address = target.orcaSessionId,
+      receipt["orcaSessionId"] as? String == address, receipt["requestId"] is String
+    else { return false }
+    return true
   }
 }
 
 final class Attention: ObservableObject {
+  @Published var sessions: [AgentFeed.Agent] = []
+  @Published var sending = false
+  @Published var delivery = ""
+  func send(_ review: DispatchReview) {
+    guard !sending, let desk, desk.book.folder == review.folder, desk.book.draft == review.prompt
+    else { return }
+    sending = true
+    delivery = "Checking " + review.target.name
+    DispatchQueue.global(qos: .userInitiated).async {
+      let args = AgentFeed.read().flatMap(review.arguments)
+      let result = args.flatMap(AgentFeed.call)
+      let ok = result.map(review.accepted) ?? false
+      DispatchQueue.main.async {
+        self.sending = false
+        if ok {
+          self.delivery = "Accepted by " + review.target.name
+          if desk.book.drafts[review.folder] == review.prompt {
+            desk.book.drafts[review.folder] = ""
+          }
+        } else {
+          self.delivery =
+            args == nil
+            ? "Target unavailable or changed. Review before sending."
+            : "Delivery uncertain. Check the chat before trying again."
+        }
+      }
+    }
+  }
   @Published var agents: [AgentFeed.Agent] = []
   @Published var unavailable = false
   @Published var challenge: Challenge?
@@ -159,7 +226,7 @@ final class Attention: ObservableObject {
   }
   func update() {
     guard let desk, let voice else { return }
-    if alerts && tick % 15 == 0 && !polling {
+    if tick % 15 == 0 && !polling {
       polling = true
       DispatchQueue.global(qos: .utility).async {
         let feed = AgentFeed.read()
@@ -167,6 +234,7 @@ final class Attention: ObservableObject {
           self.polling = false
           self.unavailable = feed == nil || feed?.result.truncated == true
           if let feed {
+            self.sessions = feed.result.agents
             self.agents = feed.blocked
             self.announced.formIntersection(Set(self.agents.map(\.id)))
           }
@@ -175,7 +243,7 @@ final class Attention: ObservableObject {
     }
     tick += 1
     if let challenge, challenge.deadline < Date() || !voice.busy { cancel() }
-    guard alerts, !voice.busy, answering == nil else { return }
+    guard alerts, !voice.conversation, !voice.busy, answering == nil else { return }
     if let job = desk.book.jobs.last(where: { $0.phase == .blocked }), !local.contains(job.id) {
       local.insert(job.id)
       if auto {

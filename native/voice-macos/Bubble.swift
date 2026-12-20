@@ -15,6 +15,7 @@ extension SpeechSubtitleView {
           (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true
         else { return event }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if voice.conversation && event.keyCode != 53 { return event }
         if flags == .command && event.keyCode == 2 {
           talk()
           return nil
@@ -56,6 +57,10 @@ extension SpeechSubtitleView {
       }
     }
     desk.finished = { job in
+      if voice.continueConversation(job, desk) {
+        showReply = true
+        return
+      }
       if job.phase == .finished && job.folder == desk.book.folder {
         showReply = true
         expanded = true
@@ -192,6 +197,7 @@ final class App: NSObject, NSApplicationDelegate {
   }
   @objc func toggle() {
     if panel.isVisible {
+      voice.stopConversation()
       attention.cancel()
       voice.end()
       panel.orderOut(nil)
@@ -251,7 +257,8 @@ extension SpeechSubtitleView {
   func schedulePark() {
     fold?.cancel()
     let item = DispatchWorkItem {
-      guard !hovering, !voice.listening, !waiting, !recent, !confirm, attention.answering == nil,
+      guard !voice.conversation, !hovering, !voice.listening, !waiting, !recent, !confirm,
+        attention.answering == nil,
         !focused, desk.book.draft.isEmpty
       else { return }
       expanded = false
@@ -260,6 +267,7 @@ extension SpeechSubtitleView {
     DispatchQueue.main.asyncAfter(deadline: .now() + (showReply ? 6 : 1), execute: item)
   }
   func park() {
+    voice.stopConversation()
     attention.cancel()
     voice.end()
     focused = false
@@ -269,6 +277,10 @@ extension SpeechSubtitleView {
     expanded = false
   }
   func orbTap() {
+    if voice.conversation {
+      voice.stopConversation()
+      return
+    }
     if voice.listening || text.isEmpty || attention.answering != nil {
       talk()
       return
@@ -278,6 +290,10 @@ extension SpeechSubtitleView {
     contextOpen.toggle()
   }
   func talk() {
+    if voice.conversation {
+      voice.stopConversation()
+      return
+    }
     expanded = true
     if attention.answering != nil {
       attention.cancel()

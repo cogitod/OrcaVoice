@@ -83,6 +83,41 @@ import Foundation
     let feed = try JSONDecoder().decode(AgentFeed.self, from: Data(json.utf8))
     precondition(feed.blocked.map(\.id) == ["a", "c"])
     print("PASS: spoken decisions, expiry, replay, denial, isolation and Orca waiting states")
+    let session = "00000000-0000-4000-8000-000000000001"
+    let chat = AgentFeed.Agent(
+      paneKey: "home", state: "done", repo: nil, title: "Home", workspace: "Sample",
+      orcaSessionId: session, kind: "chat", hostId: "local", lastAssistantMessage: nil)
+    let request = DispatchReview(target: chat, prompt: "Check progress", folder: "/example")
+    precondition(request.arguments(feed) == nil)
+    let available = AgentFeed(ok: true, result: .init(agents: [chat], truncated: false))
+    precondition(request.arguments(available)?.last == "Check progress")
+    let receipt =
+      #"{"ok":true,"result":{"status":"accepted","receipt":{"orcaSessionId":"00000000-0000-4000-8000-000000000001","requestId":"test"}}}"#
+    precondition(request.accepted(Data(receipt.utf8)))
+    precondition(
+      !request.accepted(Data(receipt.replacingOccurrences(of: session, with: "another").utf8)))
+    print("PASS: exact chat, stale target and receipt validation")
+    var prompts = [String]()
+    var respond: ((String) -> Void)?
+    let voice = Voice { line, reply in
+      prompts.append(line)
+      respond = reply
+    }
+    desk.finished = { job in _ = voice.continueConversation(job, desk) }
+    desk.book.draft = ""
+    voice.startConversation(desk)
+    let before = desk.book.jobs.count
+    respond?("Which files changed?")
+    let timeout = Date().addingTimeInterval(6)
+    while prompts.count < 2 && Date() < timeout {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    precondition(prompts.count == 2 && prompts.last == "Ready" && voice.conversation)
+    respond?("End voice.")
+    precondition(
+      !voice.conversation && desk.book.jobs.count == before + 1
+        && desk.book.jobs.first?.edit == false)
+    print("PASS: read-only conversation, spoken continuation and no send on stop")
     if CommandLine.arguments.contains("--live") {
       guard let feed = AgentFeed.read() else { fatalError("Cannot read Orca") }
       print("Orca live: \(feed.result.agents.count) sessions, \(feed.blocked.count) waiting")
