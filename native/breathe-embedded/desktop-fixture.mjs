@@ -36,7 +36,7 @@ const dispatcher = {
 async function main() {
   await app.whenReady()
   setSpeechServiceFactories({ createModelManager: () => ({ getModelsDir: () => home }) })
-  bindVoiceRuntime(dispatcher, { requireStore: () => ({ getSettings: () => ({}) }) })
+  await bindVoiceRuntime(dispatcher, { requireStore: () => ({ getSettings: () => ({}) }) })
   const memory = desktopMemory()
   assert(memory)
   if (process.env.ORCA_FIXTURE === 'early') {

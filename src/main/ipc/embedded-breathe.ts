@@ -1,4 +1,5 @@
-import { Worker } from 'node:worker_threads'
+import { spawnWorkerThread } from '../worker-threads/worker-thread-spawn'
+import type { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 
@@ -48,7 +49,10 @@ export class EmbeddedBreathe {
     if (this.closing) {
       return false
     }
-    const worker = new Worker(join(directory, 'orca-breathe.cjs'), { workerData: { root } })
+    const worker = spawnWorkerThread(join(directory, 'orca-breathe.cjs'), {
+      name: 'orca-breathe',
+      workerData: { root }
+    })
     this.worker = worker
     worker.on('message', ({ id, value }: { id: number; value: Row | null }) =>
       this.pending.get(id)?.(value)

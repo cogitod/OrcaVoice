@@ -24,7 +24,7 @@ export async function codexVoiceScope(cwd: string): Promise<string | null> {
     if (!projects || typeof projects !== 'object' || Array.isArray(projects)) {
       return null
     }
-    const scope = (projects as Record<string, unknown>)[await realpath(cwd)]
+    const scope: unknown = Reflect.get(projects, await realpath(cwd))
     return typeof scope === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(scope)
       ? scope
       : null

@@ -7,7 +7,6 @@ import { translateMain } from '../i18n/main-i18n'
 import { app, type Menu, type MenuItemConstructorOptions } from 'electron'
 import { spawnProcess } from '@orca/process-host'
 import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
-import { existsSync } from 'node:fs'
 import { desktopMemory, startDesktopMemory } from './embedded-breathe'
 import { closeCodexBriefs } from './embedded-codex-memory'
 import { access } from 'node:fs/promises'
@@ -37,12 +36,34 @@ let host: { dispatcher: RpcDispatcher; runtime: OrcaRuntimeService } | undefined
 let launching = false
 let stopping = false
 let voice: ReturnType<typeof spawnProcess> | undefined
-export function bindVoiceRuntime(dispatcher: RpcDispatcher, runtime: OrcaRuntimeService): void {
-  if (process.platform !== 'darwin' || stopping || isHostShuttingDown()) {
-    return
+async function installed(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+    throw error
   }
-  host = { dispatcher, runtime }
-  if (!existsSync(executable())) {
+}
+
+export async function bindVoiceRuntime(
+  dispatcher: RpcDispatcher,
+  runtime: OrcaRuntimeService
+): Promise<void> {
+  try {
+    await startVoiceRuntime(dispatcher, runtime)
+  } catch {
+    console.warn('[voice] Cannot verify Voice installation or memory ownership')
+  }
+}
+
+async function startVoiceRuntime(
+  dispatcher: RpcDispatcher,
+  runtime: OrcaRuntimeService
+): Promise<void> {
+  if (process.platform !== 'darwin' || stopping || isHostShuttingDown()) {
     return
   }
   const legacy = join(
@@ -51,7 +72,12 @@ export function bindVoiceRuntime(dispatcher: RpcDispatcher, runtime: OrcaRuntime
     'LaunchAgents',
     'com.cogitod.breathe-mcp.plist'
   )
-  if (existsSync(legacy) && !process.env.ORCA_BREATHE_ROOT) {
+  const [bundled, external] = await Promise.all([installed(executable()), installed(legacy)])
+  if (!bundled || stopping || isHostShuttingDown()) {
+    return
+  }
+  host = { dispatcher, runtime }
+  if (external && !process.env.ORCA_BREATHE_ROOT) {
     console.warn('[voice] Existing Breathe LaunchAgent retained pending data handover')
   } else {
     const root =
