@@ -1,5 +1,7 @@
 // The Items tab's list part: the bot's items grouped, Orca's own asks leading Needs you whatever the item
 // read says, then what it says of items: all clear above them; loading, failed, a new bot or nothing matching below.
+import { useState } from 'react'
+import { toast } from 'sonner'
 import { ListChecks } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
@@ -70,6 +72,7 @@ export function BotItemsSection({
   teammate?: string | null
 }): React.JSX.Element {
   const t = useTranslate()
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const { items, shown, staleDays } = list
   // Rows wait for the seen mark as the tab opened, so none flashes as changed.
   const read = seenEventId === null ? null : list.read
@@ -123,7 +126,7 @@ export function BotItemsSection({
       return null
     }
     return filtered && shown.length === 0 ? (
-      <FilteredEmpty onClear={() => onFilter(BOT_ITEM_NO_FILTER)} />
+      <FilteredEmpty project={filter.project} onClear={() => onFilter(BOT_ITEM_NO_FILTER)} />
     ) : null
   }
   // Paused and offline say so elsewhere; the line leads the folded sections rather than trailing them.
@@ -157,16 +160,42 @@ export function BotItemsSection({
         personMark={personMark}
       />
       {itemsNote()}
+      {filter.project && list.loadMoreClosed ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={offline || loadingOlder}
+          onClick={async () => {
+            setLoadingOlder(true)
+            try {
+              await list.loadMoreClosed?.()
+            } catch {
+              toast.error(t('bots.items.readMoreClosedFailed', 'Reading more Closed items failed'))
+            }
+            setLoadingOlder(false)
+          }}
+        >
+          {t('gitGraph.loadMore', 'Load more')} · {t('bots.items.group.closed', 'Closed')}
+        </Button>
+      ) : null}
     </>
   )
 }
 
 /** Needs you only, with nothing needing the owner. */
-function FilteredEmpty({ onClear }: { onClear: () => void }): React.JSX.Element {
+function FilteredEmpty({
+  project,
+  onClear
+}: {
+  project?: string | null
+  onClear: () => void
+}): React.JSX.Element {
   const t = useTranslate()
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-10 text-center text-xs text-muted-foreground">
-      {t('bots.items.empty.needsYou', 'Nothing needs you.')}
+      {project
+        ? t('fileExplorer.combinedSearch.noResults', 'No results')
+        : t('bots.items.empty.needsYou', 'Nothing needs you.')}
       <Button variant="outline" size="xs" onClick={onClear}>
         {t('bots.items.filter.clearAll', 'Clear filters')}
       </Button>

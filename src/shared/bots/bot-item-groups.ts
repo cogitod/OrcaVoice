@@ -58,8 +58,30 @@ export const BOT_ITEM_GROUPS_FOLDED_BY_DEFAULT: ReadonlySet<BotItemGroupId> = ne
 
 export type BotItemGroups = Record<BotItemGroupId, BotItem[]>
 
+export function botItemProject(item: Pick<BotItem, 'title' | 'description' | 'owner'>): string {
+  const description = item.description ?? ''
+  const explicit = /^Project:[ \t]*([^\r\n]+)/im.exec(description)?.[1]?.trim()
+  const prefix = /^([\w.-]+(?: [\w.-]+){0,3}) · /u.exec(item.title)?.[1]
+  const scope = /\bBreathe scope ([^,\s]+)/i
+    .exec(description)?.[1]
+    ?.replace(/\/+$/, '')
+    .split('/')
+    .at(-1)
+  const owner = item.owner?.name
+  const key = owner?.toLowerCase()
+  const body = description.toLowerCase()
+  const owned =
+    key &&
+    [`${key} owns`, `${key} home`, `owner ${key}`, `breathe \`${key}\``].some((marker) =>
+      body.includes(marker)
+    )
+  const project = explicit || prefix || scope || (owned ? owner : null) || 'Unassigned'
+  return owner && project.toLowerCase() === key ? owner : project
+}
+
 /** The tab's filter: chats and bots (null: all), and only what needs the owner. */
 export type BotItemFilter = {
+  project?: string | null
   chatIds: readonly string[] | null
   botIds: readonly string[] | null
   needsYou: boolean
@@ -68,7 +90,9 @@ export type BotItemFilter = {
 export const BOT_ITEM_NO_FILTER: BotItemFilter = { chatIds: null, botIds: null, needsYou: false }
 
 export function isBotItemFilterOn(filter: BotItemFilter): boolean {
-  return filter.chatIds !== null || filter.botIds !== null || filter.needsYou
+  return (
+    filter.project != null || filter.chatIds !== null || filter.botIds !== null || filter.needsYou
+  )
 }
 
 /** The bot's stale setting in days; null: never. */
@@ -116,6 +140,7 @@ export function filterBotItems(items: readonly BotItem[], filter: BotItemFilter)
     (item) =>
       (filter.chatIds === null || botItemInChats(item, filter.chatIds)) &&
       (filter.botIds === null || filter.botIds.includes(item.owner.botId)) &&
+      (filter.project == null || botItemProject(item) === filter.project) &&
       (!filter.needsYou || item.status === 'needs_you')
   )
 }

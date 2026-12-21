@@ -30,7 +30,11 @@ import {
   type BotPersonPickLabelled
 } from '../BotPersonPickItems'
 import type { BotGroupItemsScope } from '../../../../../shared/bots/bot-group-items-scope'
-import { isBotItemFilterOn, type BotItemFilter } from '../../../../../shared/bots/bot-item-groups'
+import {
+  botItemProject,
+  isBotItemFilterOn,
+  type BotItemFilter
+} from '../../../../../shared/bots/bot-item-groups'
 
 /** A chat's name as a group's rows say it: Home Chat, else its title. */
 export function botItemChatName(
@@ -81,11 +85,18 @@ export function BotItemsFilterButton({
   people?: BotItemsPeople | null
 }): React.JSX.Element {
   const t = useTranslate()
+  const projects = new Map<string, number>()
+  if (!group) {
+    for (const item of items) {
+      const project = botItemProject(item)
+      projects.set(project, (projects.get(project) ?? 0) + 1)
+    }
+  }
   const needsYou =
     group?.needsYouCount ?? items.filter((item) => item.status === 'needs_you').length
   const label = t('bots.items.filter.label', 'Filter items')
   const person = people ? botPersonPickName(people.pick, people.entries) : null
-  const named = group?.named ?? person
+  const named = group?.named ?? [person, filter.project].filter(Boolean).join(' · ')
   const on = group
     ? group.named !== null
     : isBotItemFilterOn(filter) ||
@@ -188,6 +199,37 @@ export function BotItemsFilterButton({
             <DropdownMenuSeparator />
           </>
         ) : null}
+        {projects.size > 1 || filter.project ? (
+          <>
+            <DropdownMenuLabel>{t('bots.panel.projectSection', 'Project')}</DropdownMenuLabel>
+            <div className="scrollbar-sleek max-h-48 overflow-y-auto">
+              <DropdownMenuCheckboxItem
+                checked={!filter.project}
+                onCheckedChange={() => onFilter({ ...filter, project: null })}
+              >
+                {t(
+                  'auto.components.sidebar.SidebarRepositoryFilterSection.allProjects',
+                  'All projects'
+                )}
+              </DropdownMenuCheckboxItem>
+              {[...projects]
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([project, count]) => (
+                  <DropdownMenuCheckboxItem
+                    key={project}
+                    checked={filter.project === project}
+                    onCheckedChange={(checked) =>
+                      onFilter({ ...filter, project: checked ? project : null })
+                    }
+                  >
+                    <span className="min-w-0 flex-1 truncate">{project}</span>
+                    <span className="text-2xs tabular-nums text-muted-foreground">{count}</span>
+                  </DropdownMenuCheckboxItem>
+                ))}
+            </div>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {people ? (
           <>
             <BotPersonPickItems
@@ -252,11 +294,14 @@ export function BotItemsFilterChips({
   // Another person than the viewer's own, the default: by name, removing back to the viewer's own.
   const own = people?.entries[0]
   const other = people ? (botPickedOther(people.pick, people.entries)?.label ?? null) : null
-  if (!filter.needsYou && !other) {
+  if (!filter.project && !filter.needsYou && !other) {
     return null
   }
   return (
     <div className="flex flex-wrap gap-1 px-2">
+      {filter.project ? (
+        <FilterChip name={filter.project} onRemove={() => onFilter({ ...filter, project: null })} />
+      ) : null}
       {other && people && own ? (
         <FilterChip name={other} onRemove={() => people.onPick(own.pick)} />
       ) : null}

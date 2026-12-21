@@ -117,7 +117,7 @@ export function useBotItemsShownGroups(
     groups,
     staleDays,
     closedTotal:
-      filter.needsYou || !read
+      filter.project != null || filter.needsYou || !read
         ? groups.closed.length
         : (read.counts.done ?? 0) + (read.counts.canceled ?? 0),
     loadMoreClosed: filter.needsYou || !cursor ? null : loadMore,
