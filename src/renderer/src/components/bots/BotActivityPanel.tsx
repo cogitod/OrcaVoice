@@ -34,10 +34,12 @@ import {
   BOT_ITEM_GROUP_IDS,
   BOT_ITEM_NO_FILTER,
   botItemsByDispatch,
+  botItemProjects,
   type BotItemFilter
 } from '../../../../shared/bots/bot-item-groups'
 import {
   BotItemsFilterButton,
+  BotProjectFilter,
   BotItemsFilterChips,
   type BotItemsPeople
 } from './items/BotItemsFilter'
@@ -151,11 +153,15 @@ function BotActivityTab({
   const now = useBotNow(bot)
   const items = useBotItems(bot)
   const read = items.read
+  const scroll = React.useRef<HTMLDivElement | null>(null)
   const [filter, setFilterState] = useState<BotItemFilter>(BOT_ITEM_NO_FILTER)
   // The row Back returns focus to; another filter shows other rows.
   const [returnTo, setReturnTo] = useState<string | null>(null)
   const setFilter = (next: BotItemFilter): void => {
     setReturnTo(null)
+    if (scroll.current && next.project !== filter.project) {
+      scroll.current.scrollTop = 0
+    }
     setFilterState(next)
   }
   // Whose items, per screen: a shared bot opens on the viewer's own, the owner's or a teammate's.
@@ -182,6 +188,9 @@ function BotActivityTab({
   const shownRead = botItemsShownReadState(shown, items)
   const seenAtOpen = useBotItemsSeenMark(bot, shown.read, shownRead.landed)
   const list = useBotItemsShownGroups(bot, shown, filter, clock, seenAtOpen ?? '')
+  const showProjects = Boolean(
+    list.read && (filter.project || botItemProjects(list.items).groups.length > 1)
+  )
   const ownerFallback = t('bots.items.filter.owner', 'Owner')
   const personMark = useMemo(
     () =>
@@ -208,7 +217,6 @@ function BotActivityTab({
     const listed = BOT_ITEM_GROUP_IDS.flatMap((id) => list.groups[id].map((item) => item.uid))
     setReturnTo(left ? botItemWalkReturnRow(left.walk, left.uid, listed) : null)
   }
-  const scroll = React.useRef<HTMLDivElement | null>(null)
   const gutterResize = useRightSidebarGutterResize(scroll)
   useBotItemBackFocus(walk.uid !== null, scroll)
   const automationRows = useMemo(
@@ -293,9 +301,15 @@ function BotActivityTab({
             ) : null
           }
         />
+        {showProjects ? (
+          <BotProjectFilter items={list.items} filter={filter} onFilter={setFilter} />
+        ) : null}
       </BotPanelStickyHeader>
       {/* Items act for a teammate as for the owner; only the agent's settings stay the owner's. */}
-      <fieldset disabled={offline} className={`contents ${BOT_PANEL_STICKY_HEADER_CLEARANCE}`}>
+      <fieldset
+        disabled={offline}
+        className={`contents ${showProjects ? '[&_*]:scroll-mt-[110px]' : BOT_PANEL_STICKY_HEADER_CLEARANCE}`}
+      >
         {list.read ? (
           <BotItemsFilterChips filter={filter} onFilter={setFilter} people={personPick} />
         ) : null}

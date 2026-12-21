@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ListFilter, X } from 'lucide-react'
+import { ChevronDown, ListFilter, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -31,7 +31,7 @@ import {
 } from '../BotPersonPickItems'
 import type { BotGroupItemsScope } from '../../../../../shared/bots/bot-group-items-scope'
 import {
-  botItemProject,
+  botItemProjects,
   isBotItemFilterOn,
   type BotItemFilter
 } from '../../../../../shared/bots/bot-item-groups'
@@ -85,15 +85,12 @@ export function BotItemsFilterButton({
   people?: BotItemsPeople | null
 }): React.JSX.Element {
   const t = useTranslate()
-  const projects = new Map<string, number>()
-  if (!group) {
-    for (const item of items) {
-      const project = botItemProject(item)
-      projects.set(project, (projects.get(project) ?? 0) + 1)
-    }
-  }
+  const projects = group ? null : botItemProjects(items)
   const needsYou =
-    group?.needsYouCount ?? items.filter((item) => item.status === 'needs_you').length
+    group?.needsYouCount ??
+    (filter.project
+      ? (projects?.byName.get(filter.project)?.needsYou ?? 0)
+      : (projects?.needsYou ?? 0))
   const label = t('bots.items.filter.label', 'Filter items')
   const person = people ? botPersonPickName(people.pick, people.entries) : null
   const named = group?.named ?? [person, filter.project].filter(Boolean).join(' · ')
@@ -199,34 +196,9 @@ export function BotItemsFilterButton({
             <DropdownMenuSeparator />
           </>
         ) : null}
-        {projects.size > 1 || filter.project ? (
+        {projects && (projects.groups.length > 1 || filter.project) ? (
           <>
-            <DropdownMenuLabel>{t('bots.panel.projectSection', 'Project')}</DropdownMenuLabel>
-            <div className="scrollbar-sleek max-h-48 overflow-y-auto">
-              <DropdownMenuCheckboxItem
-                checked={!filter.project}
-                onCheckedChange={() => onFilter({ ...filter, project: null })}
-              >
-                {t(
-                  'auto.components.sidebar.SidebarRepositoryFilterSection.allProjects',
-                  'All projects'
-                )}
-              </DropdownMenuCheckboxItem>
-              {[...projects]
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([project, count]) => (
-                  <DropdownMenuCheckboxItem
-                    key={project}
-                    checked={filter.project === project}
-                    onCheckedChange={(checked) =>
-                      onFilter({ ...filter, project: checked ? project : null })
-                    }
-                  >
-                    <span className="min-w-0 flex-1 truncate">{project}</span>
-                    <span className="text-2xs tabular-nums text-muted-foreground">{count}</span>
-                  </DropdownMenuCheckboxItem>
-                ))}
-            </div>
+            <ProjectOptions items={items} filter={filter} onFilter={onFilter} />
             <DropdownMenuSeparator />
           </>
         ) : null}
@@ -294,14 +266,11 @@ export function BotItemsFilterChips({
   // Another person than the viewer's own, the default: by name, removing back to the viewer's own.
   const own = people?.entries[0]
   const other = people ? (botPickedOther(people.pick, people.entries)?.label ?? null) : null
-  if (!filter.project && !filter.needsYou && !other) {
+  if (!filter.needsYou && !other) {
     return null
   }
   return (
     <div className="flex flex-wrap gap-1 px-2">
-      {filter.project ? (
-        <FilterChip name={filter.project} onRemove={() => onFilter({ ...filter, project: null })} />
-      ) : null}
       {other && people && own ? (
         <FilterChip name={other} onRemove={() => people.onPick(own.pick)} />
       ) : null}
@@ -310,6 +279,97 @@ export function BotItemsFilterChips({
           name={t('bots.items.status.needsYou', 'Needs you')}
           onRemove={() => onFilter({ ...filter, needsYou: false })}
         />
+      ) : null}
+    </div>
+  )
+}
+
+type ProjectProps = {
+  items: readonly BotItem[]
+  filter: BotItemFilter
+  onFilter: (filter: BotItemFilter) => void
+}
+
+function ProjectOptions({ items, filter, onFilter }: ProjectProps): React.JSX.Element {
+  const t = useTranslate()
+  const projects = botItemProjects(items)
+  return (
+    <>
+      <DropdownMenuLabel>{t('bots.panel.projectSection', 'Project')}</DropdownMenuLabel>
+      <div className="scrollbar-sleek max-h-60 overflow-y-auto">
+        <DropdownMenuRadioGroup
+          value={filter.project ?? ''}
+          onValueChange={(project) => onFilter({ ...filter, project: project || null })}
+        >
+          <DropdownMenuRadioItem value="">
+            <span className="flex-1">
+              {t(
+                'auto.components.sidebar.SidebarRepositoryFilterSection.allProjects',
+                'All projects'
+              )}
+            </span>
+            <span className="text-2xs tabular-nums text-muted-foreground">
+              {filter.needsYou ? projects.needsYou : items.length}
+            </span>
+          </DropdownMenuRadioItem>
+          {projects.groups.map((group) => (
+            <DropdownMenuRadioItem key={group.name} value={group.name}>
+              <span className="min-w-0 flex-1 truncate">{group.name}</span>
+              <span className="text-2xs tabular-nums text-muted-foreground">
+                {filter.needsYou ? group.needsYou : group.items.length}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </div>
+    </>
+  )
+}
+
+export function BotProjectFilter(props: ProjectProps): React.JSX.Element {
+  const t = useTranslate()
+  const { items, filter, onFilter } = props
+  const index = botItemProjects(items)
+  const selected = filter.project ? index.byName.get(filter.project) : null
+  const label =
+    filter.project ??
+    t('auto.components.sidebar.SidebarRepositoryFilterSection.allProjects', 'All projects')
+  const count = filter.project
+    ? filter.needsYou
+      ? selected?.needsYou
+      : selected?.items.length
+    : filter.needsYou
+      ? index.needsYou
+      : items.length
+  return (
+    <div className="mt-2 flex h-7 min-w-0 items-center rounded-md border border-input bg-background/50">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="min-w-0 flex-1"
+            aria-label={`${t('bots.panel.projectSection', 'Project')} · ${label}`}
+          >
+            <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+            <span className="text-2xs tabular-nums text-muted-foreground">{count ?? 0}</span>
+            <ChevronDown className="size-3.5 text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-48 max-w-72">
+          <ProjectOptions {...props} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {filter.project ? (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="mr-0.5"
+          aria-label={t('bots.items.filter.remove', 'Remove filter {{name}}', { name: label })}
+          onClick={() => onFilter({ ...filter, project: null })}
+        >
+          <X className="size-3" />
+        </Button>
       ) : null}
     </div>
   )

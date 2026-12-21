@@ -58,25 +58,69 @@ export const BOT_ITEM_GROUPS_FOLDED_BY_DEFAULT: ReadonlySet<BotItemGroupId> = ne
 
 export type BotItemGroups = Record<BotItemGroupId, BotItem[]>
 
+type ProjectGroup = { name: string; items: BotItem[]; needsYou: number }
+type ProjectIndex = {
+  groups: readonly ProjectGroup[]
+  byName: ReadonlyMap<string, ProjectGroup>
+  needsYou: number
+}
+
+// Orca reuses unchanged immutable rows and snapshots. Neither cache keeps old reads alive.
+const projectNames = new WeakMap<BotItem, string>()
+const projectIndexes = new WeakMap<readonly BotItem[], ProjectIndex>()
+
+export function botItemProjects(items: readonly BotItem[]): ProjectIndex {
+  const cached = projectIndexes.get(items)
+  if (cached) {
+    return cached
+  }
+  const byName = new Map<string, ProjectGroup>()
+  let needsYou = 0
+  for (const item of items) {
+    let name = projectNames.get(item)
+    if (!name) {
+      name = botItemProject(item)
+      projectNames.set(item, name)
+    }
+    let group = byName.get(name)
+    if (!group) {
+      group = { name, items: [], needsYou: 0 }
+      byName.set(name, group)
+    }
+    group.items.push(item)
+    if (item.status === 'needs_you') {
+      group.needsYou++
+      needsYou++
+    }
+  }
+  const groups = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const index = { groups, byName, needsYou }
+  projectIndexes.set(items, index)
+  return index
+}
+
 export function botItemProject(item: Pick<BotItem, 'title' | 'description' | 'owner'>): string {
   const description = item.description ?? ''
   const explicit = /^Project:[ \t]*([^\r\n]+)/im.exec(description)?.[1]?.trim()
+  const owner = item.owner?.name
+  const key = owner?.toLowerCase()
   const prefix = /^([\w.-]+(?: [\w.-]+){0,3}) · /u.exec(item.title)?.[1]
   const scope = /\bBreathe scope ([^,\s]+)/i
     .exec(description)?.[1]
     ?.replace(/\/+$/, '')
     .split('/')
     .at(-1)
-  const owner = item.owner?.name
-  const key = owner?.toLowerCase()
+  const named = explicit || prefix || scope
+  if (named) {
+    return owner && named.toLowerCase() === key ? owner : named
+  }
   const body = description.toLowerCase()
   const owned =
     key &&
     [`${key} owns`, `${key} home`, `owner ${key}`, `breathe \`${key}\``].some((marker) =>
       body.includes(marker)
     )
-  const project = explicit || prefix || scope || (owned ? owner : null) || 'Unassigned'
-  return owner && project.toLowerCase() === key ? owner : project
+  return owned && owner ? owner : 'Unassigned'
 }
 
 /** The tab's filter: chats and bots (null: all), and only what needs the owner. */
@@ -136,11 +180,14 @@ export function botItemInChats(
 }
 
 export function filterBotItems(items: readonly BotItem[], filter: BotItemFilter): BotItem[] {
-  return items.filter(
+  const candidates =
+    filter.project == null
+      ? items
+      : (botItemProjects(items).byName.get(filter.project)?.items ?? [])
+  return candidates.filter(
     (item) =>
       (filter.chatIds === null || botItemInChats(item, filter.chatIds)) &&
       (filter.botIds === null || filter.botIds.includes(item.owner.botId)) &&
-      (filter.project == null || botItemProject(item) === filter.project) &&
       (!filter.needsYou || item.status === 'needs_you')
   )
 }
