@@ -15,7 +15,7 @@ git -C "$source_dir" archive "$revision" Cargo.toml Cargo.lock build.rs crates s
   tar -xf - -C "$stage/Cogito/BreatheMCP"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/.build/target}"
 target="$CARGO_TARGET_DIR"
-out="${1:-../voice-macos/.build}"
+out="${1:-../voice-macos/.build/embedded}"
 profile="${ORCA_NATIVE_PROFILE:-release}"
 case "$profile" in
   debug) args=() ;;

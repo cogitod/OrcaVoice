@@ -7,8 +7,14 @@ import { translateMain } from '../i18n/main-i18n'
 import { app, type Menu, type MenuItemConstructorOptions } from 'electron'
 import { spawnProcess } from '@orca/process-host'
 import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
-import { desktopMemory, startDesktopMemory } from './embedded-breathe'
+import {
+  desktopMemory,
+  legacyVoiceMemory,
+  setLegacyVoiceMemory,
+  startDesktopMemory
+} from './embedded-breathe'
 import { closeCodexBriefs } from './embedded-codex-memory'
+import { codexVoiceScope } from '../codex/structured/launch/codex-voice-memory'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,6 +27,7 @@ import {
 import { ORCHESTRATION_CONTRACT_VERSION } from '../../shared/orchestration/orchestration-runtime-capabilities'
 
 const methods = new Set([
+  'memory.searchProject',
   'memory.call',
   'agent.list',
   'agent.read',
@@ -72,14 +79,22 @@ async function startVoiceRuntime(
     'LaunchAgents',
     'com.cogitod.breathe-mcp.plist'
   )
-  const [bundled, external] = await Promise.all([installed(executable()), installed(legacy)])
+  const directory = resourceDirectory()
+  const [bundled, addon, worker] = await Promise.all([
+    installed(executable()),
+    installed(join(directory, 'orca-breathe.node')),
+    installed(join(directory, 'orca-breathe.cjs'))
+  ])
+  const hasProvider = addon && worker && (app.isPackaged || process.env.ORCA_EMBED_BREATHE === '1')
+  const external = hasProvider && !process.env.ORCA_BREATHE_ROOT && (await installed(legacy))
   if (!bundled || stopping || isHostShuttingDown()) {
     return
   }
   host = { dispatcher, runtime }
-  if (external && !process.env.ORCA_BREATHE_ROOT) {
+  setLegacyVoiceMemory(external)
+  if (external) {
     console.warn('[voice] Existing Breathe LaunchAgent retained pending data handover')
-  } else {
+  } else if (hasProvider) {
     const root =
       process.env.ORCA_BREATHE_ROOT ?? join(app.getPath('appData'), 'Orca Voice', 'Breathe')
     const memory = startDesktopMemory(resourceDirectory(), root)
@@ -88,12 +103,15 @@ async function startVoiceRuntime(
         console.warn('[voice] Embedded memory unavailable. Check root ownership and installation.')
       }
     })
+  } else if (addon || worker || (!app.isPackaged && process.env.ORCA_EMBED_BREATHE === '1')) {
+    console.warn('[voice] Incomplete memory installation. Starting Voice without memory.')
   }
   launchOrcaVoice()
 }
 
 export async function shutdownOrcaVoice(): Promise<void> {
   stopping = true
+  setLegacyVoiceMemory(false)
   host = undefined
   const child = voice
   const closed = child
@@ -113,7 +131,13 @@ export async function shutdownOrcaVoice(): Promise<void> {
 function resourceDirectory(): string {
   return app.isPackaged
     ? process.resourcesPath
-    : join(app.getAppPath(), 'native', 'voice-macos', '.build')
+    : join(
+        app.getAppPath(),
+        'native',
+        'voice-macos',
+        '.build',
+        process.env.ORCA_EMBED_BREATHE === '1' ? 'embedded' : 'public'
+      )
 }
 function executable(): string {
   return join(resourceDirectory(), 'Orca Voice.app', 'Contents', 'MacOS', 'OrcaVoice')
@@ -167,7 +191,11 @@ function launchOrcaVoice(): void {
 function startHelper(dispatcher: RpcDispatcher, modelsDir: string): void {
   const child = spawnProcess({
     program: executable(),
-    args: ['--orca-desktop', ...(desktopMemory() ? ['--embedded-memory'] : [])],
+    args: [
+      '--orca-desktop',
+      ...(desktopMemory() ? ['--embedded-memory'] : []),
+      ...(legacyVoiceMemory ? ['--legacy-memory'] : [])
+    ],
     stdio: 'pipe',
     env: {
       HOME: app.getPath('home'),
@@ -212,13 +240,17 @@ function startHelper(dispatcher: RpcDispatcher, modelsDir: string): void {
         child.stdin.write(`${JSON.stringify({ id, result })}\n`)
       }
     }
-    if (method === 'memory.call') {
+    if (method === 'memory.call' || method === 'memory.searchProject') {
       const memory = desktopMemory()
       if (!memory) {
         reply(null)
         return
       }
-      void memory.call(params).then(reply, () => reply(null))
+      const request =
+        method === 'memory.searchProject'
+          ? memory.searchProject(params, codexVoiceScope)
+          : memory.call(params)
+      void request.then(reply, () => reply(null))
       return
     }
     void dispatcher

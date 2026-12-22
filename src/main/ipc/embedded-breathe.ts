@@ -21,6 +21,11 @@ const allowed = new Set([
   'coordination_write'
 ])
 let owner: EmbeddedBreathe | undefined
+export let legacyVoiceMemory = false
+
+export function setLegacyVoiceMemory(enabled: boolean): void {
+  legacyVoiceMemory = enabled
+}
 
 export function desktopMemory(): EmbeddedBreathe | undefined {
   return owner
@@ -87,6 +92,62 @@ export class EmbeddedBreathe {
       this.pending.set(id, finish)
       worker.postMessage({ id, params })
     })
+  }
+
+  async searchProject(
+    params: unknown,
+    resolveScope: (folder: string) => Promise<string | null>
+  ): Promise<Row | null> {
+    if (!params || typeof params !== 'object' || !('folder' in params) || !('query' in params)) {
+      return null
+    }
+    const { folder, query } = params
+    if (
+      typeof folder !== 'string' ||
+      !folder.startsWith('/') ||
+      typeof query !== 'string' ||
+      !query.trim() ||
+      query.length > 160 ||
+      Object.keys(params).length !== 2 ||
+      !(await this.ready)
+    ) {
+      return null
+    }
+    const scope = await resolveScope(folder)
+    if (!scope) {
+      return null
+    }
+    const result = await this.request({
+      name: 'memory_search',
+      arguments: {
+        scopes: [scope],
+        query: query.trim(),
+        limit: 3,
+        include_superseded: false,
+        kinds: ['decision', 'preference', 'reference']
+      }
+    })
+    if (!Array.isArray(result?.records) || (await resolveScope(folder)) !== scope) {
+      return null
+    }
+    const records: { id: string; date: string; excerpt: string }[] = []
+    for (const row of result.records.slice(0, 3)) {
+      if (
+        row?.scope !== scope ||
+        row.superseded_by ||
+        typeof row.id !== 'string' ||
+        typeof row.content !== 'string' ||
+        typeof row.date !== 'string'
+      ) {
+        return null
+      }
+      records.push({
+        id: row.id,
+        date: row.date.slice(0, 10),
+        excerpt: Array.from(row.content.slice(0, 640)).slice(0, 320).join('')
+      })
+    }
+    return { scope, records }
   }
 
   async call(params: unknown): Promise<Row | null> {

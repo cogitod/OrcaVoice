@@ -79,11 +79,19 @@ struct Journal: Codable {
   private enum CodingKeys: String, CodingKey {
     case folder, drafts, jobs, notes, collecting, voiceTopics
   }
-  mutating func resumeVoice(_ mode: ConversationMode) -> String {
-    if voiceTopics == nil { voiceTopics = [:] }
-    let key =
-      voiceTopics?[folder] ?? (voiceTopics?.isEmpty == true ? mode.rawValue : UUID().uuidString)
-    voiceTopics?[folder] = key
+  mutating func resumeVoice(_: ConversationMode) -> String {
+    var topics = voiceTopics ?? [:]
+    if let saved = topics[folder], topics.contains(where: { $0.key != folder && $0.value == saved }) {
+      topics = topics.filter { $0.value != saved }
+    }
+    let key: String
+    if let saved = topics[folder], UUID(uuidString: saved) != nil || ConversationMode(rawValue: saved) != nil {
+      key = saved
+    } else {
+      key = UUID().uuidString
+      topics[folder] = key
+    }
+    voiceTopics = topics
     voiceBuffer = "orca-voice:" + key
     return ConversationMode(rawValue: key).map(Breathe.scope) ?? "OrcaVoice-topic-" + key
   }
@@ -129,7 +137,13 @@ struct VoiceInteraction: Identifiable {
 }
 
 final class Desk: ObservableObject {
-  @Published var book = Journal() { didSet { save() } }
+  private(set) var projectRevision = UUID()
+  @Published var book = Journal() {
+    didSet {
+      if oldValue.folder != book.folder { projectRevision = UUID() }
+      save()
+    }
+  }
   @Published var warning = ""
   var finished: ((Job) -> Void)?
   var deliveryFile: URL { file.appendingPathExtension("delivery") }

@@ -406,15 +406,15 @@ final class Voice: NSObject, ObservableObject {
     conversation = true
     if dialogue == nil { attention?.refreshActivity(force: true) }
     if conducting {
-      guard let breathe else {
+      state = Breathe.State()
+      statuses = [:]
+      connected = false
+      guard let breathe, !Breathe.providerFree else {
         nextTurn("I'm listening.", desk)
         return
       }
       let scope = conversationScope
       let ticket = turn
-      state = Breathe.State()
-      statuses = [:]
-      connected = false
       showOperation("Loading BreatheMCP context")
       breathe.queue.async {
         let restored = try? breathe.resume(scope)
@@ -460,6 +460,9 @@ final class Voice: NSObject, ObservableObject {
     pipeline = nil
     activeDesk?.book.voiceBuffer = nil
     activeDesk = nil
+    conversationScope = ""
+    state = Breathe.State()
+    statuses = [:]
     previousRecipients = []
     resumeChat()
     if thinking { session.mark("model cancelled") }
@@ -2424,6 +2427,39 @@ extension Voice {
     let ticket = turn
     let scope = CodexProjects.reportScope(folder)
     let clean = command.replacingOccurrences(of: #"^(?:hey )?orca[ ,]+"#, with: "", options: .regularExpression)
+    if let prefix = ["search project memory for ", "what did we decide about ",
+      "what did i tell you about "].first(where: { clean.hasPrefix($0) }) {
+      let query = String(clean.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+      guard let breathe, Breathe.embedded, !scope.isEmpty else {
+        nextTurn("Connect this folder to embedded memory first.", desk)
+        return true
+      }
+      guard !query.isEmpty, query.utf16.count <= 160 else {
+        nextTurn("Give me a short topic to search for.", desk)
+        return true
+      }
+      let revision = desk.projectRevision
+      showOperation("Searching project memory")
+      breathe.queue.async {
+        let matches = breathe.searchProject(folder, scope: scope, query: query)
+        DispatchQueue.main.async {
+          guard self.conversation, self.turn == ticket else { return }
+          guard self.fresh(ticket, desk, folder), revision == desk.projectRevision,
+            CodexProjects.scope(folder) == scope, let matches else {
+            self.nextTurn("Project memory unavailable. Check the selected folder.", desk)
+            return
+          }
+          guard let first = matches.first else {
+            self.nextTurn("No matching project memory found.", desk)
+            return
+          }
+          let detail = matches.map { "\($0.date) [\($0.id)] \($0.excerpt)" }.joined(separator: "\n")
+          self.sayLocal(LocalAnswer(brief: "Saved \(first.date). " + VoiceBrief.compact(first.excerpt, 240),
+            detail: detail, explanation: detail), desk)
+        }
+      }
+      return true
+    }
     if clean.hasPrefix("remember for codex ") {
       guard let connectedScope = CodexProjects.scope(folder) else {
         nextTurn("Connect this folder in Memory settings first.", desk)

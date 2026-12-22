@@ -17,17 +17,19 @@ enum CodexProjects {
     URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
   }
   static func reportScope(_ folder: String) -> String {
-    guard !folder.isEmpty else { return "" }
+    guard !Breathe.providerFree, !folder.isEmpty else { return "" }
     return scope(folder) ?? (Breathe.embedded ? "" : URL(fileURLWithPath: folder).lastPathComponent)
   }
   static func valid(_ scope: String) -> Bool {
     scope.range(of: #"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}\z"#, options: .regularExpression) != nil
   }
   static func scope(_ folder: String) -> String? {
+    guard !Breathe.providerFree else { return nil }
     guard folder.hasPrefix("/"), let name = try? read()[path(folder)], valid(name) else { return nil }
     return name
   }
   static func set(_ folder: String, scope: String?) throws {
+    guard !Breathe.providerFree else { throw Breathe.Failure.offline }
     guard folder.hasPrefix("/"), scope.map(valid) ?? true else { throw Breathe.Failure.invalid }
     var projects = try read()
     projects[path(folder)] = scope
@@ -38,6 +40,25 @@ enum CodexProjects {
 }
 
 extension Breathe {
+  struct ProjectMatch {
+    let id, date, excerpt: String
+  }
+
+  func searchProject(_ folder: String, scope: String, query: String) -> [ProjectMatch]? {
+    guard Self.embedded, CodexProjects.scope(folder) == scope,
+      let result = DesktopRuntime.call("memory.searchProject", ["folder": folder, "query": query]),
+      result["scope"] as? String == scope, CodexProjects.scope(folder) == scope,
+      let rows = result["records"] as? [Object], rows.count <= 3
+    else { return nil }
+    var matches = [ProjectMatch]()
+    for row in rows {
+      guard let id = row["id"] as? String, let date = row["date"] as? String,
+        let excerpt = row["excerpt"] as? String, !excerpt.isEmpty else { return nil }
+      matches.append(ProjectMatch(id: id, date: date, excerpt: excerpt))
+    }
+    return matches
+  }
+
   func codexContext(_ scope: String) throws -> String {
     let data = try call("context_resume", ["scope": scope, "brief": true, "limit": 5])
     guard data["scope"] as? String == scope,

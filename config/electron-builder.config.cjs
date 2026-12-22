@@ -347,6 +347,12 @@ const macUsageDescriptions = {
 // Developer ID team that signs every release-channel mac build.
 const ORCA_MAC_TEAM_ID = '6CX3WHS9HZ'
 
+const {
+  embedBreathe,
+  memoryResources,
+  voiceResources
+} = require('./scripts/native-build/composition/voice-resources.cjs')
+
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId,
@@ -531,6 +537,14 @@ module.exports = {
     assertProcessHostOutputBuilt()
     assertOrcadTemplateBuilt()
     assertMobileWebBundleBuilt(mobileWebBundleDir)
+    if (context.electronPlatformName === 'darwin') {
+      for (const { from } of voiceResources) {
+        const source = join(__dirname, '..', from)
+        if (!existsSync(source)) {
+          throw new Error(`Missing macOS Voice build resource: ${source}`)
+        }
+      }
+    }
     if (context.electronPlatformName === 'linux') {
       ensureWaylandClipboard(context.arch)
     }
@@ -840,19 +854,26 @@ module.exports = {
       )
       await signMacStandaloneHelper(menuBarApp, 'Orca Menu Bar app', context.packager)
       const voiceApp = join(resourcesDir, 'Orca Voice.app')
-      if (existsSync(voiceApp)) {
+      const voiceExecutable = join(voiceApp, 'Contents', 'MacOS', 'OrcaVoice')
+      if (!existsSync(voiceExecutable)) {
+        throw new Error(`Missing packaged Orca Voice executable: ${voiceExecutable}`)
+      }
+      for (const resource of memoryResources) {
+        if (existsSync(join(resourcesDir, resource)) !== embedBreathe) {
+          throw new Error(
+            `${embedBreathe ? 'Missing' : 'Unexpected'} packaged resource: ${resource}`
+          )
+        }
+      }
+      if (embedBreathe) {
         await signMacStandaloneHelper(
           join(resourcesDir, 'orca-breathe.node'),
           'Orca memory',
           context.packager
         )
-        await signMacStandaloneHelper(
-          join(voiceApp, 'Contents', 'MacOS', 'OrcaVoice'),
-          'OrcaVoice',
-          context.packager
-        )
-        await signMacStandaloneHelper(voiceApp, 'Orca Voice app', context.packager)
       }
+      await signMacStandaloneHelper(voiceExecutable, 'OrcaVoice', context.packager)
+      await signMacStandaloneHelper(voiceApp, 'Orca Voice app', context.packager)
       await signMacStandaloneHelper(
         join(resourcesDir, '..', 'MacOS', 'orca-notification-status'),
         'orca-notification-status',
@@ -1020,13 +1041,7 @@ module.exports = {
         from: 'native/menu-bar-macos/.build/release/Orca Menu Bar.app',
         to: 'Orca Menu Bar.app'
       },
-      ...(existsSync('native/voice-macos/.build/Orca Voice.app')
-        ? [
-            { from: 'native/voice-macos/.build/Orca Voice.app', to: 'Orca Voice.app' },
-            { from: 'native/voice-macos/.build/orca-breathe.node', to: 'orca-breathe.node' },
-            { from: 'native/voice-macos/.build/orca-breathe.cjs', to: 'orca-breathe.cjs' }
-          ]
-        : []),
+      ...voiceResources,
       featureWallResources
     ],
     // macOS 26 UNUserNotificationCenter aborts helpers launched from Resources; execute from Contents/MacOS (#7929).

@@ -23,7 +23,7 @@ try {
     format: 'cjs',
     outfile: entry
   })
-  for (const mode of ['early', 'normal', 'restart']) {
+  for (const mode of ['early', 'normal', 'restart', 'public']) {
     execFileSync(electron, [entry], {
       cwd: root,
       stdio: 'inherit',
@@ -34,7 +34,9 @@ try {
         CFFIXED_USER_HOME: home,
         ORCA_BACKGROUND_LAUNCH: '1',
         ORCA_FIXTURE: mode,
-        ORCA_BREATHE_ROOT: join(home, 'fixture')
+        ...(mode === 'public'
+          ? {}
+          : { ORCA_EMBED_BREATHE: '1', ORCA_BREATHE_ROOT: join(home, 'fixture') })
       }
     })
   }

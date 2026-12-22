@@ -12,7 +12,10 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { mkdir, writeFile, realpath } from 'node:fs/promises'
-import { deliverCodexTools } from '../../src/main/codex/structured/launch/codex-voice-memory'
+import {
+  codexVoiceScope,
+  deliverCodexTools
+} from '../../src/main/codex/structured/launch/codex-voice-memory'
 import { homedir } from 'node:os'
 const home = process.env.HOME
 assert(process.env.ORCA_BACKGROUND_LAUNCH === '1' && process.env.ORCA_FIXTURE)
@@ -36,8 +39,25 @@ const dispatcher = {
 async function main() {
   await app.whenReady()
   setSpeechServiceFactories({ createModelManager: () => ({ getModelsDir: () => home }) })
+  const isPublic = process.env.ORCA_FIXTURE === 'public'
+  if (isPublic) {
+    await mkdir(join(home, 'Library/LaunchAgents'), { recursive: true })
+    await writeFile(join(home, 'Library/LaunchAgents/com.cogitod.breathe-mcp.plist'), '')
+  }
   await bindVoiceRuntime(dispatcher, { requireStore: () => ({ getSettings: () => ({}) }) })
   const memory = desktopMemory()
+  if (isPublic) {
+    assert.equal(memory, undefined)
+    for (let i = 0; i < 120 && !count; i++) {
+      await wait(50)
+    }
+    assert(count > 0, 'No public Voice agent.list received')
+    const launch = await resolveLaunch(await realpath(join(home, 'project')))
+    assert.equal(launch.config, undefined)
+    assert.equal(launch.developerInstructions, null)
+    console.log('Public Voice started without memory despite existing mapping and legacy plist')
+    return
+  }
   assert(memory)
   if (process.env.ORCA_FIXTURE === 'early') {
     return
@@ -64,8 +84,36 @@ async function main() {
       arguments: { scope, limit: 3, brief: true }
     })
     assert.equal(resumed.recent[0].title, 'Fixture')
+    const folder = await realpath(join(home, 'project'))
+    const query = 'Orchidtrail'
+    const args = { folder, query }
+    assert.equal(await memory.call({ name: 'memory_search', arguments: { query } }), null)
+    assert.equal(await memory.searchProject({ ...args, scopes: ['Other'] }, codexVoiceScope), null)
+    assert.equal(await memory.searchProject({ folder: home, query }, codexVoiceScope), null)
+    let reads = 0
+    assert.equal(await memory.searchProject(args, async () => (++reads === 1 ? scope : null)), null)
+    const result = await memory.searchProject(args, codexVoiceScope)
+    assert.equal(result?.scope, scope)
+    assert.deepEqual(
+      result.records.map((row) => row.excerpt),
+      ['Orchidtrail uses TSV']
+    )
+    console.log('Project search restored an older decision and excluded the other project')
     console.log('Restart restored the decision')
     return
+  }
+  for (const [project, content] of [
+    [scope, 'Orchidtrail uses TSV'],
+    ['Other', 'Orchidtrail uses CSV']
+  ]) {
+    assert(
+      (
+        await memory.call({
+          name: 'memory_capture',
+          arguments: { scope: project, kind: 'decision', title: 'Orchidtrail', content }
+        })
+      )?.id
+    )
   }
   const saved = await memory.call({
     name: 'memory_capture',
@@ -129,7 +177,12 @@ async function codex(scope, id) {
     `${homedir()}/Library/Application Support/Orca Voice/codex-projects.json`,
     JSON.stringify({ [folder]: scope })
   )
-  const launch = await deliverCodexTools(
+  const launch = await resolveLaunch(folder)
+  assert(launch.config?.['mcp_servers.orca_memory.url'])
+  await checkCodex(folder, home, launch, id)
+}
+function resolveLaunch(folder) {
+  return deliverCodexTools(
     {
       record: { location: { executionHostId: 'local', wslDistro: null }, sessionId: 'codex-check' }
     },
@@ -139,7 +192,8 @@ async function codex(scope, id) {
     async () => [],
     null
   )
-  assert(launch.config?.['mcp_servers.orca_memory.url'])
+}
+async function checkCodex(folder, home, launch, id) {
   const child = spawn('codex', ['app-server'], {
     cwd: folder,
     stdio: 'pipe',

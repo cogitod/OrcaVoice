@@ -398,6 +398,18 @@ import Foundation
     print("PASS: stale review, bot selection, multi-turn assembly and bounded context")
     var topics = Journal(folder: "Alpha")
     let scopeA = topics.resumeVoice(.apple)
+    precondition(scopeA.hasPrefix("OrcaVoice-topic-"))
+    var legacy = Journal(folder: "Alpha")
+    let oldMode = ConversationMode.apple.rawValue
+    legacy.drafts["orca-voice:" + oldMode] = "Private Alpha"
+    precondition(legacy.resumeVoice(.apple) != Breathe.scope(.apple) && legacy.draft.isEmpty)
+    legacy.voiceTopics = ["Alpha": oldMode]
+    precondition(legacy.resumeVoice(.hosted) == Breathe.scope(.apple) && legacy.draft == "Private Alpha")
+    legacy.voiceTopics = ["Alpha": oldMode, "Beta": oldMode]
+    precondition(legacy.resumeVoice(.apple) != Breathe.scope(.apple))
+    legacy.folder = "Beta"
+    precondition(legacy.resumeVoice(.apple) != Breathe.scope(.apple) && legacy.draft.isEmpty)
+    precondition(legacy.drafts["orca-voice:" + oldMode] == "Private Alpha")
     topics.draft = "Sunday, not Friday"
     topics.voiceBuffer = nil
     topics = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(topics))
@@ -648,7 +660,8 @@ import Foundation
     precondition(!voice.conversation && !attention.sending)
     precondition(
       Voice.playbackStop("Reading the draft. Orca stop!") && !Voice.playbackStop("yes send it"))
-    let scope = Breathe.scope(.local)
+    let scope = chatDesk.book.resumeVoice(.local)
+    chatDesk.book.voiceBuffer = nil
     var checkpoint: Breathe.Object = [:]
     var tasks = [Breathe.Object]()
     var offlineResume = false

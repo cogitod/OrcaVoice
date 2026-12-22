@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import voice from './voice-resources.cjs'
 import { resolvePnpmCliInvocation } from '../../tool-invocation/pnpm-cli-invocation.mjs'
 import { forwardSynchronousChildFailure } from '../../synchronous-child-process-result.mjs'
 
@@ -26,9 +27,9 @@ if (process.platform !== 'darwin') {
 if (process.env.ORCA_REUSE_MACOS_NATIVE_HELPERS === '1') {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..')
   const cachedOutputs = [
-    'native/voice-macos/.build/Orca Voice.app/Contents/MacOS/OrcaVoice',
-    'native/voice-macos/.build/orca-breathe.node',
-    'native/voice-macos/.build/orca-breathe.cjs',
+    ...voice.voiceResources.map(({ from, to }) =>
+      to === 'Orca Voice.app' ? `${from}/Contents/MacOS/OrcaVoice` : from
+    ),
     'native/computer-use-macos/.build/release/orca-computer-use-macos',
     'native/computer-use-macos/.build/release/Orca Computer Use.app/Contents/MacOS/orca-computer-use-macos',
     'native/keyboard-layout-macos/.build/release/orca-keyboard-layout',

@@ -13,6 +13,7 @@ final class Breathe {
   let queue = DispatchQueue(label: "orca.voice.breathe", qos: .utility)
   let call: Call
   static let embedded = DesktopRuntime.enabled && CommandLine.arguments.contains("--embedded-memory")
+  static let providerFree = DesktopRuntime.enabled && !embedded && !CommandLine.arguments.contains("--legacy-memory")
   init(call: Call? = nil) {
     if let call { self.call = call }
     else if Self.embedded {
@@ -21,6 +22,8 @@ final class Breathe {
         else { throw Failure.offline }
         return result
       }
+    } else if Self.providerFree {
+      self.call = { _, _ in throw Failure.offline }
     } else { self.call = Transport().call }
   }
 

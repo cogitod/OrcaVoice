@@ -12,7 +12,13 @@ Wake listening takes precedence over immediate listening after alerts. Anyone ne
 
 Idle recognition requires on-device US English dictation plus Microphone and Speech Recognition permissions. The app discards idle audio and recognition results. Your normal provider and transcript settings apply after activation.
 
-## Desktop lifecycle in build 23
+## Desktop build variants
+
+The default macOS build runs `pnpm build:voice-macos` and stages Voice in `.build/public`. It needs no Breathe checkout. Desktop Voice ignores saved memory mappings in this mode and does not provision a Breathe connection for Codex. Existing user-configured MCP servers are independent. Local Desk tasks can run without memory. Actions that require a durable Breathe receipt, including tracked workspace launches, remain unavailable.
+
+For embedded memory, set `ORCA_EMBED_BREATHE=1` for the entire build, packaging and development launch. This selects `.build/embedded` and requires both the addon and worker. Packaged apps use their bundled resources. Changing the environment at launch cannot add a missing provider.
+
+### Embedded lifecycle
 
 On macOS the desktop runtime starts Voice and an in-process Rust Breathe worker together. Voice uses the inherited Orca pipe. Codex gets a session-specific, read-only `context_resume` tool for connected local projects through an authenticated loopback endpoint inside Orca. Orca rechecks the folder mapping before returning a brief. Closing the chat revokes its grant. Committing to quit stops the Voice child, closes the endpoint and drains the worker. No separate Breathe executable is packaged. Models and the microphone are activated on demand.
 
@@ -24,13 +30,21 @@ With workspace packages built, Electron installed and Codex on PATH, run these c
 
 ```sh
 ORCA_BACKGROUND_LAUNCH=1 one-build pnpm build:voice-macos
-ORCA_BACKGROUND_LAUNCH=1 node native/breathe-embedded/check.mjs native/voice-macos/.build
+ORCA_BACKGROUND_LAUNCH=1 ORCA_EMBED_BREATHE=1 one-build pnpm build:voice-macos
+ORCA_BACKGROUND_LAUNCH=1 node config/scripts/native-build/composition/check-voice-resources.mjs
+ORCA_BACKGROUND_LAUNCH=1 node native/breathe-embedded/check.mjs native/voice-macos/.build/embedded
 ORCA_BACKGROUND_LAUNCH=1 one-build node native/breathe-embedded/check-desktop.mjs
 ```
 
-The desktop check exercises the real lifecycle module in a hidden Electron fixture with an empty agent directory and a synthetic speech model path. It launches the actual Swift helper and Codex app-server, checks scope enforcement, quits and reopens.
+For a public-only checkout, run the first build and pass `public` to `check-voice-resources.mjs`. The script checks the staging directories and packaging manifest before distribution.
+
+The desktop check requires both variants. It exercises the real lifecycle module in a hidden Electron fixture with an empty agent directory and a synthetic speech model path. It launches the actual Swift helper and Codex app-server, checks scope enforcement, quits and reopens, then checks that public Voice ignores an existing mapping and legacy plist.
 
 ## Codex project memory
+
+New conversations use a folder-specific identity across model changes. Existing unique folder mappings remain valid. Unmapped or ambiguous legacy drafts stay on disk and are never automatically assigned to a different project.
+
+In embedded mode, ask **What did we decide about exports?** or **Search project memory for exports**. Voice searches up to three current decisions, references or preferences in the connected folder's scope and shows dates and source IDs. Matching text is historical context. A search grants no action permissions.
 
 Select a folder, stop listening, then open **Settings → Advanced → Memory**. Check the proposed Breathe scope and choose **Connect this folder**. Choose a distinct scope for unrelated projects with the same folder name. Connecting two folders to one scope deliberately shares memory between them.
 
