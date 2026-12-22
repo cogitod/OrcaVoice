@@ -78,6 +78,7 @@ final class Desk: ObservableObject {
   private let file: URL
   private let binary: URL
   private var process: Process?
+  private var started = 0.0
   private var locked = false
   init(file: URL, binary: URL) {
     self.file = file
@@ -88,9 +89,13 @@ final class Desk: ObservableObject {
         attributes: [.posixPermissions: 0o700])
       if FileManager.default.fileExists(atPath: file.path) {
         book = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file))
+        for job in book.jobs where [.running,.waiting].contains(job.phase) {
+          Flight.shared.emit("worker.interrupted",job:job.id,error:true)
+        }
         book.recover()
       }
     } catch {
+      Flight.shared.emit("journal.load", error:true)
       locked = true
       warning = "Cannot load local history. Original preserved. \(error.localizedDescription)"
     }
@@ -100,7 +105,7 @@ final class Desk: ObservableObject {
     do {
       try JSONEncoder().encode(book).write(to: file, options: .atomic)
       warning = ""
-    } catch { warning = "Cannot save tasks. \(error.localizedDescription)" }
+    } catch { Flight.shared.emit("journal.save",error:true); warning = "Cannot save tasks. \(error.localizedDescription)" }
   }
   func resolve(_ id: UUID, reply: String?, approval: Challenge?) -> Bool {
     var copy = book
@@ -111,6 +116,8 @@ final class Desk: ObservableObject {
       book = old
       return false
     }
+    Flight.shared.emit(reply == nil ? "authorization.cancel" : "authorization.reply",job:id)
+    if reply != nil { recordDispatch(book.jobs[0]) }
     startNext()
     return true
   }
@@ -123,7 +130,13 @@ final class Desk: ObservableObject {
       book = old
       return
     }
+    recordDispatch(book.jobs[0])
     startNext()
+  }
+  private func recordDispatch(_ job: Job) {
+    Flight.shared.emit("prompt.compile",["template":1,"requestBytes":job.request.utf8.count,
+      "contextCharacters":job.context.count,"queue":book.jobs.filter{$0.phase == .waiting}.count],job:job.id)
+    Flight.shared.emit(job.edit ? "authorization.edit":"authorization.read",job:job.id)
   }
   func stop(_ id: UUID) {
     guard let i = book.jobs.firstIndex(where: { $0.id == id }),
@@ -131,6 +144,7 @@ final class Desk: ObservableObject {
     else { return }
     let active = book.jobs[i].phase == .running
     book.jobs[i].phase = .stopped
+    Flight.shared.emit("worker.cancel",job:id)
     if active { process?.terminate() }
   }
   private func startNext() {
@@ -158,6 +172,8 @@ final class Desk: ObservableObject {
     p.standardOutput = output
     p.standardError = output
     process = p
+    started = ProcessInfo.processInfo.systemUptime
+    Flight.shared.emit("worker.start",job:job.id)
     do { try p.run() } catch {
       complete(job.id, error.localizedDescription)
       return
@@ -180,6 +196,7 @@ final class Desk: ObservableObject {
       }
       p.waitUntilExit()
       DispatchQueue.main.async {
+        Flight.shared.emit("worker.exit",["status":Int(p.terminationStatus)],job:job.id)
         self.complete(
           job.id,
           p.terminationStatus == 0
@@ -195,6 +212,32 @@ final class Desk: ObservableObject {
     else { return }
     let item = row["item"] as? [String: Any] ?? [:]
     let kind = item["type"] as? String ?? ""
+    let recorder = Flight.shared
+    switch type {
+    case "turn.started": recorder.emit("codex.inference",job:id)
+    case "turn.completed":
+      let usage = row["usage"] as? [String:Any] ?? [:]
+      var counts = [String:Int]()
+      for key in ["input_tokens","cached_input_tokens","output_tokens"] { counts[key] = usage[key] as? Int }
+      recorder.emit("codex.usage",counts,job:id)
+    case "error","turn.failed": recorder.emit("codex.failure",job:id,error:true)
+    case "item.started","item.completed":
+      let event: StaticString
+      switch kind {
+      case "agent_message": event = "codex.response"
+      case "mcp_tool_call": event = "mcp.call"
+      case "command_execution": event = "tool.command"
+      case "file_change": event = "tool.file"
+      case "web_search": event = "tool.search"
+      default: event = "codex.item"
+      }
+      var fields = ["completed":type == "item.completed" ? 1:0]
+      fields["bytes"] = ((item["text"] ?? item["aggregated_output"]) as? String)?.utf8.count
+      fields["exitCode"] = item["exit_code"] as? Int
+      fields["files"] = (item["changes"] as? [Any])?.count
+      recorder.emit(event,fields,job:id,error:item["status"] as? String == "failed")
+    default: break
+    }
     if type == "item.completed", kind == "agent_message", let answer = item["text"] as? String {
       book.jobs[i].answer = answer
     }
@@ -207,10 +250,11 @@ final class Desk: ObservableObject {
     book.jobs[i].log.append("\(type) \(kind) \(changes)")
   }
   private func complete(_ id: UUID, _ failure: String?) {
+    let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
     process = nil
     defer { startNext() }
     guard let i = book.jobs.firstIndex(where: { $0.id == id }), book.jobs[i].phase == .running
-    else { return }
+    else { Flight.shared.emit("worker.end",["cancelled":1],job:id,duration:ms); return }
     if let failure { book.jobs[i].log.append(failure) }
     book.jobs[i].phase = failure == nil && !book.jobs[i].answer.isEmpty ? .finished : .failed
     if book.jobs[i].phase == .finished, let decision = Decision(book.jobs[i].answer) {
@@ -220,6 +264,8 @@ final class Desk: ObservableObject {
         book.jobs[i].phase = .blocked
       }
     }
+    let phase = book.jobs[i].phase
+    Flight.shared.emit("worker.end",["blocked":phase == .blocked ? 1:0],job:id,error:phase == .failed,duration:ms)
     finished?(book.jobs[i])
   }
 }

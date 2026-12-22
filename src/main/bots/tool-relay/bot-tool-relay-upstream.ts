@@ -1,3 +1,4 @@
+import { observeOperation } from '../../observability/tracer'
 // One call's trip to the tool's server: every agent header but its relay credentials goes along,
 // a deadline for the server's response headers, and the response streamed back at the agent's pace.
 import { once } from 'node:events'
@@ -128,21 +129,23 @@ export async function sendUpstream(
   )
   try {
     // Bounds the wait for headers only; the timer is cleared before any of the body is read.
-    return await fetchUpstream(answer.url, {
-      method: req.method,
-      headers: { ...headers, ...answer.headers },
-      ...(body
-        ? {
-            body:
-              body.buffer instanceof ArrayBuffer
-                ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-                : new Uint8Array(body)
-          }
-        : {}),
-      // fetch keeps custom headers across a redirect to another host, so none is followed.
-      redirect: 'manual',
-      signal: AbortSignal.any([signal, deadline.signal])
-    })
+    return await observeOperation('bot.upstream', { bytes: body?.byteLength ?? 0 }, () =>
+      fetchUpstream(answer.url, {
+        method: req.method,
+        headers: { ...headers, ...answer.headers },
+        ...(body
+          ? {
+              body:
+                body.buffer instanceof ArrayBuffer
+                  ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+                  : new Uint8Array(body)
+            }
+          : {}),
+        // fetch keeps custom headers across a redirect to another host, so none is followed.
+        redirect: 'manual',
+        signal: AbortSignal.any([signal, deadline.signal])
+      })
+    )
   } catch (error) {
     if (deadline.signal.aborted && !signal.aborted) {
       throw new RelayRefusal(504, 'The tool’s server didn’t answer in time.')

@@ -1,3 +1,4 @@
+import { observeOperation, modelMetadata } from '../observability/tracer'
 import type { TextGenerationFailureFields } from '../../shared/text-generation/text-generation-failure-copy'
 import type { BranchNameWorkContext } from '../../shared/source-control/ai/naming/branch-name-from-work'
 import type { ConversationNameContext } from '../../shared/source-control/ai/generation/conversation-name-generation'
@@ -112,7 +113,15 @@ export function generateCommitMessageFromContext(
   params: ResolvedSourceControlAiGenerationParams,
   target: CommitMessageGenerationTarget
 ): Promise<GenerateCommitMessageResult> {
-  return generateCommitMessage({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  return observeOperation(
+    'inference.CommitMessage',
+    {
+      provider: params.agentId,
+      ...modelMetadata(params.model, params.thinkingLevel),
+      fallback: !!params.usesOrcaDefaultModel
+    },
+    () => generateCommitMessage({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  )
 }
 
 export function generatePullRequestFieldsFromContext(
@@ -120,7 +129,16 @@ export function generatePullRequestFieldsFromContext(
   params: ResolvedSourceControlAiGenerationParams,
   target: CommitMessageGenerationTarget
 ): Promise<GeneratePullRequestFieldsResult> {
-  return generatePullRequestFields({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  return observeOperation(
+    'inference.PullRequestFields',
+    {
+      provider: params.agentId,
+      ...modelMetadata(params.model, params.thinkingLevel),
+      fallback: !!params.usesOrcaDefaultModel
+    },
+    () =>
+      generatePullRequestFields({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  )
 }
 
 export function generateBranchNameFromContext(
@@ -128,7 +146,15 @@ export function generateBranchNameFromContext(
   params: ResolvedSourceControlAiGenerationParams,
   target: CommitMessageGenerationTarget
 ): Promise<GenerateBranchNameResult> {
-  return generateBranchName({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  return observeOperation(
+    'inference.BranchName',
+    {
+      provider: params.agentId,
+      ...modelMetadata(params.model, params.thinkingLevel),
+      fallback: !!params.usesOrcaDefaultModel
+    },
+    () => generateBranchName({ context, params, target, spawnAgent: spawnSourceControlAgent })
+  )
 }
 
 export function generateConversationNameFromContext(
@@ -137,11 +163,20 @@ export function generateConversationNameFromContext(
   target: CommitMessageGenerationTarget,
   shouldExecute?: () => boolean
 ): Promise<GenerateConversationNameResult> {
-  return generateConversationName({
-    context,
-    params,
-    target,
-    spawnAgent: spawnSourceControlAgent,
-    shouldExecute
-  })
+  return observeOperation(
+    'inference.ConversationName',
+    {
+      provider: params.agentId,
+      ...modelMetadata(params.model, params.thinkingLevel),
+      fallback: !!params.usesOrcaDefaultModel
+    },
+    () =>
+      generateConversationName({
+        context,
+        params,
+        target,
+        spawnAgent: spawnSourceControlAgent,
+        shouldExecute
+      })
+  )
 }

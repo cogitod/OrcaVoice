@@ -164,6 +164,8 @@ final class Attention: ObservableObject {
   func send(_ review: DispatchReview) {
     guard !sending, let desk, desk.book.folder == review.folder, desk.book.draft == review.prompt
     else { return }
+    let dispatchID = UUID()
+    Flight.shared.emit("dispatch.review",job:dispatchID)
     sending = true
     delivery = "Checking " + review.target.name
     DispatchQueue.global(qos: .userInitiated).async {
@@ -171,6 +173,7 @@ final class Attention: ObservableObject {
       let result = args.flatMap(AgentFeed.call)
       let ok = result.map(review.accepted) ?? false
       DispatchQueue.main.async {
+        Flight.shared.emit("dispatch.receipt",["targetValidated":args != nil ? 1:0],job:dispatchID,error:!ok)
         self.sending = false
         if ok {
           self.delivery = "Accepted by " + review.target.name

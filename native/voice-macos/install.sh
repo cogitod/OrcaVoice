@@ -12,7 +12,7 @@ mkdir -p "$bundle/Contents/MacOS"
 cp Info.plist "$bundle/Contents/"
 build=()
 if command -v one-build >/dev/null; then build=(one-build); fi
-${build[@]+"${build[@]}"} xcrun swiftc -swift-version 5 -parse-as-library Tasks.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
+${build[@]+"${build[@]}"} xcrun swiftc -swift-version 5 -parse-as-library Diagnostics.swift Tasks.swift Attention.swift Voice.swift Orb.swift SpeechSubtitle*.swift Bubble.swift -o "$bundle/Contents/MacOS/OrcaVoice"
 codesign --sign - "$bundle"
 codesign --verify --strict "$bundle"
 mv "$bundle" "$target"

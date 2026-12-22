@@ -17,8 +17,16 @@ final class Meter: @unchecked Sendable {
   static let shared = Meter()
   private let lock = NSLock()
   private var value = 0.0
+  private var range = (1.0,0.0,0)
+  func take() -> (Double,Double,Int) {
+    lock.withLock {
+      defer { range = (1,0,0) }
+      return range
+    }
+  }
   func push(_ sample: Double) {
-    lock.withLock { value += (sample - value) * (sample > value ? 0.65 : 0.23) }
+    guard sample.isFinite else { return }
+    lock.withLock { range = (min(range.0,sample),max(range.1,sample),range.2+1); value += (sample - value) * (sample > value ? 0.65 : 0.23) }
   }
   var level: Double { lock.withLock { value } }
 }

@@ -9,6 +9,7 @@ struct SpeechSubtitleView: View {
   var resize: (CGSize) -> Void = { _ in }
   @StateObject var versions = Versions()
   @State var expanded = false
+  @State var diagnostics = false
   @State var recent = false
   @State var contextOpen = false
   @State var expandedCard: UUID?
@@ -91,7 +92,7 @@ struct SpeechSubtitleView: View {
               }
               tray
               if contextOpen { memoryTray }
-              if recent { history }
+              if diagnostics { DiagnosticPanel() } else if recent { history }
             }.frame(maxWidth: .infinity, alignment: .leading)
           }.padding(.leading, 16).padding(.trailing, 14).padding(.vertical, 10)
           if footer { panelFooter }
@@ -145,7 +146,7 @@ struct SpeechSubtitleView: View {
       if inside { expanded = true } else { schedulePark() }
     }
     .onAppear { bind() }
-    .onChange(of: expanded) { _, open in if !open { contextOpen = false } }
+    .onChange(of: expanded) { _, open in if !open { contextOpen = false; diagnostics = false } }
     .onDisappear {
       if let monitor {
         NSEvent.removeMonitor(monitor)
@@ -309,6 +310,10 @@ struct SpeechSubtitleView: View {
     Button("Recent requests") {
       expanded = true
       toggleHistory()
+    }
+    Button(diagnostics ? "Hide diagnostics":"Diagnostics…") {
+      expanded = true
+      diagnostics.toggle()
     }
     Toggle("Show footer", isOn: $footer)
     Divider()
@@ -481,4 +486,37 @@ extension SpeechSubtitleView {
       }
     }.buttonStyle(.plain)
   }
+}
+
+private struct DiagnosticPanel: View {
+  @State private var lines: [String] = []
+  @State private var confirm = false
+
+  var body: some View {
+    VStack(alignment:.leading) {
+      HStack {
+        Text("Local diagnostics").bold()
+        Spacer()
+        Button("Mark incident") {
+          Flight.shared.emit("feedback.manual", incident:true)
+          refresh()
+        }.disabled(!Flight.shared.enabled)
+        Button("Delete history…") { confirm = true }
+          .confirmationDialog("Delete local Voice diagnostics?", isPresented:$confirm) {
+            Button("Delete diagnostics",role:.destructive) { Flight.shared.erase(); refresh() }
+          }
+      }
+      ScrollView {
+        Text(lines.joined(separator:"\n")).font(.caption.monospaced()).textSelection(.enabled)
+          .frame(maxWidth:.infinity,alignment:.leading)
+      }.frame(height:180)
+    }.task {
+      while !Task.isCancelled {
+        refresh()
+        try? await Task.sleep(for:.seconds(3))
+      }
+    }
+  }
+
+  func refresh() { Flight.shared.summary { lines = $0 } }
 }

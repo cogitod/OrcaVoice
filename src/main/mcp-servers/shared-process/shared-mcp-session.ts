@@ -1,3 +1,4 @@
+import { observeOperation } from '../../observability/tracer'
 // Per-agent Streamable HTTP session lifecycle for a shared MCP child process: opening the session,
 // tracking in-flight HTTP request aborts on disconnect, idle expiration, and over-cap eviction.
 import { once } from 'node:events'
@@ -78,7 +79,15 @@ export async function openAgentSession(
     expiry: undefined
   }
   server.fallbackRequestHandler = async (request, extra) => {
-    const result = await callbacks.onRequest(session, request, extra)
+    const result = await observeOperation(
+      request.method === 'tools/call'
+        ? 'mcp.call'
+        : request.method === 'tools/list'
+          ? 'mcp.list'
+          : 'mcp.request',
+      {},
+      () => callbacks.onRequest(session, request, extra)
+    )
     if (request.method !== 'tools/list' || !session.normalizeRequestIds.has(extra.requestId)) {
       return result
     }

@@ -46,6 +46,8 @@ extension SpeechSubtitleView {
       }
     }
     voice.commit = { words in
+      if Flight.shared.report(words) { return true }
+      Flight.shared.emit("intent.buffer",["characters":words.count])
       if commands
         && words.lowercased().trimmingCharacters(in: .punctuationCharacters) == "orca send"
       {
@@ -104,7 +106,14 @@ final class Panel: NSPanel {
 #endif
 final class App: NSObject, NSApplicationDelegate {
   let attention = Attention()
-  let voice = Voice()
+  lazy var voice: Voice = Voice { [weak self] prompt, reply in
+    Flight.shared.emit("tts.prompt",["bytes":prompt.utf8.count])
+    self?.voice.prompt(prompt) { words in
+      if Flight.shared.report(words) { reply(""); return }
+      Flight.shared.emit("stt.final",["bytes":words.utf8.count])
+      reply(words)
+    }
+  }
   let desk = Desk(
     file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Orca Voice/tasks.json"),
@@ -137,7 +146,10 @@ final class App: NSObject, NSApplicationDelegate {
     }
     panel.setFrame(rect, display: true)
   }
+  func applicationWillTerminate(_ note: Notification) { Flight.shared.emit("app.stop"); Flight.shared.drain() }
   func applicationDidFinishLaunching(_ note: Notification) {
+    Flight.shared.launch()
+    Flight.shared.observe(voice)
     panel = Panel(
       contentRect: NSRect(x: 0, y: 0, width: 420, height: 385),
       styleMask: [.borderless, .nonactivatingPanel],

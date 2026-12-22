@@ -1,3 +1,4 @@
+import { startSpan } from '../../observability/tracer'
 import os from 'node:os'
 import { app, ipcMain } from 'electron'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
@@ -181,6 +182,7 @@ export async function submitFeedback(
       return { ok: false, status: null, error: imageError }
     }
   }
+  startSpan(args.submissionType === 'crash' ? 'feedback.crash' : 'feedback.report').end()
   const body = buildSubmitBody(args)
   if (body.images?.length) {
     return submitFeedbackWithImages(body, buildSubmitBody({ ...args, images: undefined }))

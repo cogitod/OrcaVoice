@@ -1,7 +1,8 @@
 // AsyncLocalStorage propagates span parents across awaits; redact completed records before sink writes.
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes } from 'node:crypto'
+import { getAppEnvironment, hasAppEnvironment } from '../../shared/app-lifecycle/app-environment'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   redactSpan,
   type RedactableSpan,
@@ -53,6 +54,86 @@ const noopSpan: ActiveSpan = {
   fail() {},
   interrupt() {},
   end() {}
+}
+
+const sessionId = genTraceId()
+
+export function diagnosticId(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 24)
+}
+
+export function modelMetadata(model?: string, effort?: string) {
+  return {
+    model: !model
+      ? 'default'
+      : /^(gpt-[0-9.]+(?:-codex|-mini|-nano|-pro)?|claude-(?:sonnet|opus|haiku)-[0-9.-]+|gemini-[0-9.]+-(?:flash|pro))$/.test(
+            model
+          )
+        ? model
+        : diagnosticId(model),
+    effort:
+      effort && ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)
+        ? effort
+        : 'unspecified'
+  }
+}
+
+// Provider exceptions can contain entire requests. Retain only the outcome.
+export async function observeOperation<T>(
+  name: string,
+  attributes: Record<string, unknown>,
+  run: () => Promise<T>
+): Promise<T> {
+  if (!activeSink) {
+    return run()
+  }
+  const span = startSpan(name, { attributes })
+  try {
+    const result = await contextStorage.run({ traceId: span.traceId, spanId: span.spanId }, run)
+    if (result && typeof result === 'object') {
+      if ('status' in result && typeof result.status === 'number') {
+        span.setAttribute('status', result.status)
+      }
+      if (
+        ('success' in result && result.success === false) ||
+        ('ok' in result && result.ok === false) ||
+        ('isError' in result && result.isError === true) ||
+        ('state' in result && result.state === 'rejected')
+      ) {
+        span.fail('rejected')
+      }
+    }
+    span.end()
+    return result
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      span.interrupt()
+    } else {
+      span.fail('operation failed')
+    }
+    throw error
+  }
+}
+
+export function observeDispatch<T>(
+  input: {
+    sessionId: string
+    clientMessageId: string
+    prependedContext?: unknown
+    executionOptions?: { model?: string; effort?: string }
+  },
+  run: () => Promise<T>
+): Promise<T> {
+  return observeOperation(
+    'agent.dispatch',
+    {
+      conversationId: diagnosticId(input.sessionId),
+      taskId: diagnosticId(input.clientMessageId),
+      hasContext: !!input.prependedContext,
+      ...modelMetadata(input.executionOptions?.model, input.executionOptions?.effort)
+    },
+    run
+  )
 }
 
 let activeSink: TracerSink | null = null
@@ -157,6 +238,7 @@ export function startSpan(
   const parent = contextStorage.getStore()
   const traceId = parent?.traceId ?? genTraceId()
   const spanId = genSpanId()
+  const started = performance.now()
   const startTimeUnixNano = nowUnixNano()
 
   const pending: PendingSpan = {
@@ -179,7 +261,7 @@ export function startSpan(
     pending.ended = true
     pending.exit = exit
     const endTimeUnixNano = nowUnixNano()
-    const durationMs = Number(endTimeUnixNano - pending.startTimeUnixNano) / 1_000_000
+    const durationMs = performance.now() - started
 
     const record: RedactableSpan = {
       name: pending.name,
@@ -202,7 +284,17 @@ export function startSpan(
     const redacted = redactSpan(record, 'client')
     // Keep the Effect-compatible envelope expected by existing NDJSON consumers.
     try {
-      activeSink?.push({ type: 'effect-span', ...redacted })
+      activeSink?.push({
+        type: 'effect-span',
+        ...redacted,
+        sessionId,
+        eventId: spanId,
+        elapsedMs: performance.now(),
+        configVersion: 1,
+        appVersion: hasAppEnvironment() ? getAppEnvironment().getVersion() : undefined,
+        severity: exit._tag === 'Failure' ? 'error' : 'info',
+        incidentId: exit._tag === 'Failure' || name.startsWith('feedback.') ? spanId : undefined
+      })
     } catch {
       // Optional tracing failures must not fail the instrumented operation.
     }
